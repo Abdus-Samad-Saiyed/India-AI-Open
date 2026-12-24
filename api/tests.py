@@ -1,11 +1,13 @@
 """Contract smoke tests; never claim to test unimplemented business logic."""
+import hmac
 import json
 from decimal import Decimal
 
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from .auth import issue_token
-from .models import DispatchJob, Restaurant, Rider, RiderLocation, User
+from .models import DispatchJob, PaymentEvent, Restaurant, Rider, RiderLocation, User
 from .orders import record_payment
 
 
@@ -49,14 +51,6 @@ class ContractTests(SimpleTestCase):
         payload = json.loads(event.splitlines()[1][6:])
         self.assertEqual(payload["id"], "order-1")
         self.assertIn("eta_seconds", payload)
-
-    def test_payment_is_explicitly_unprocessed(self):
-        event = {"id": "evt-1", "type": "payment.succeeded",
-                 "data": {"order_id": "order-1", "amount": 250}}
-        self.assert_stub(self.post("/api/payments/webhook", event), 400)
-        response = self.post("/api/payments/webhook", event, HTTP_X_SIGNATURE="stub")
-        self.assert_stub(response)
-        self.assertFalse(response.json()["processed"])
 
     def test_support_refuses_to_invent_data(self):
         response = self.post("/api/support/ask",
@@ -226,3 +220,30 @@ class OrderApiTests(TestCase):
             headers={"Authorization": f"Bearer {issue_token(self.buyer)}", "Idempotency-Key": "bad"},
         )
         self.assertEqual(response.status_code, 400)
+
+    @override_settings(PAYMENT_WEBHOOK_SECRET="unit-test-payment-secret")
+    def test_signed_payment_rejects_forgery_expiry_and_replay(self):
+        order = self.place().json()
+        raw = json.dumps({
+            "id": "provider-event", "type": "payment.succeeded",
+            "data": {"order_id": order["id"], "amount": 250},
+        }).encode()
+        now = int(timezone.now().timestamp())
+
+        def post_payment(timestamp, signed_body, body=raw):
+            digest = hmac.digest(
+                b"unit-test-payment-secret", str(timestamp).encode() + b"." + signed_body, "sha256",
+            ).hex()
+            return self.client.post(
+                "/api/payments/webhook", body, content_type="application/json",
+                headers={"X-Signature": f"t={timestamp},v1={digest}"},
+            )
+
+        self.assertEqual(post_payment(now, raw, raw + b" ").status_code, 401)
+        self.assertEqual(post_payment(now - 301, raw).status_code, 401)
+        self.assertFalse(PaymentEvent.objects.exists())
+        self.assertTrue(post_payment(now, raw).json()["processed"])
+        self.assertEqual(post_payment(now, raw).status_code, 409)
+        self.assertEqual(PaymentEvent.objects.count(), 1)
+        response = self.post(f"/api/orders/{order['id']}/status", {"status": "ACCEPTED"}, self.owner)
+        self.assertEqual(response.json()["status"], "ACCEPTED")

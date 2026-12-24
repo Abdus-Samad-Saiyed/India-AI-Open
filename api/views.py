@@ -1,6 +1,8 @@
 """Temporary responses for the Tomato API."""
 
+import hmac
 import json
+import re
 from decimal import Decimal
 
 from django.conf import settings
@@ -9,6 +11,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.functions import Now
 from django.http import JsonResponse, StreamingHttpResponse
+from django.utils import timezone
 
 from . import orders
 from .auth import issue_token, token_user
@@ -299,8 +302,20 @@ def accept_offer(request, rider_id, offer_id):
 def payment_webhook(request):
     if request.method != "POST":
         return method_not_allowed("POST")
-    if not request.headers.get("X-Signature", "").strip():
-        return error_response("X-Signature header is required.")
+    secret = settings.PAYMENT_WEBHOOK_SECRET
+    if not secret:
+        return error_response("Payment webhook is not configured.", code="UNAVAILABLE", status=503)
+    signature = request.headers.get("X-Signature", "")
+    match = re.fullmatch(r"t=([0-9]{1,12}),\s*v1=([0-9a-fA-F]{64})", signature)
+    if not match:
+        return error_response("Invalid payment signature.", code="INVALID_SIGNATURE", status=401)
+    timestamp, received_signature = match.groups()
+    signed_body = timestamp.encode("ascii") + b"." + request.body
+    expected_signature = hmac.digest(secret.encode("utf-8"), signed_body, "sha256").hex()
+    if not hmac.compare_digest(received_signature.lower(), expected_signature):
+        return error_response("Invalid payment signature.", code="INVALID_SIGNATURE", status=401)
+    if abs(int(timestamp) - int(timezone.now().timestamp())) > 300:
+        return error_response("Payment signature has expired.", code="STALE_SIGNATURE", status=401)
     event, error = read_json(request)
     if error:
         return error_response(error)
@@ -316,11 +331,17 @@ def payment_webhook(request):
         return error_response("order_id must be a non-empty string.")
     if not number_in_range(data.get("amount"), 0, 10**12):
         return error_response("data.amount must be a non-negative finite number up to 10^12.")
-    return stub_response({
-        "id": event_id,
-        "processed": False,
-        "message": "Stub acknowledgement. Signature verification is pending.",
-    })
+    try:
+        _, created = orders.record_payment(
+            order_id=data["order_id"], event_id=event_id, amount=Decimal(str(data["amount"])),
+        )
+    except (Order.DoesNotExist, ValidationError):
+        return error_response("Order not found.", code="NOT_FOUND", status=404)
+    except ValueError as exc:
+        return error_response(str(exc), code="PAYMENT_CONFLICT", status=409)
+    if not created:
+        return error_response("This event was already recorded.", code="DUPLICATE_EVENT", status=409)
+    return JsonResponse({"id": event_id, "processed": True, "message": "Payment recorded."})
 
 
 def ask_support(request):

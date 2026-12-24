@@ -150,7 +150,7 @@ PATHS = {
         "Receive payment webhook", obj({"id": ID, "processed": BOOL, "message": STRING}),
         params=(param("X-Signature", "header", "t=<unix seconds>,v1=<hex HMAC-SHA256>"),),
         body=ref("PaymentEvent"),
-        description="The stub checks header presence. Signature verification, freshness and replay prevention are pending.",
+        description="Verifies the signature over the exact request body and rejects duplicate provider events.",
     )},
     "/api/support/ask": {"post": operation(
         "Ask about an order", obj({
