@@ -1,5 +1,5 @@
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
@@ -131,6 +131,7 @@ class Offer(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name="offers")
+    order_id: UUID
     rider = models.ForeignKey(Rider, on_delete=models.PROTECT, related_name="offers")
     status = models.CharField(max_length=9, choices=Status.choices, default=Status.PENDING)
     offered_at = models.DateTimeField(default=timezone.now)

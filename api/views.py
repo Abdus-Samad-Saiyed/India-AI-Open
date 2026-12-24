@@ -4,6 +4,7 @@ import hmac
 import json
 import re
 from decimal import Decimal
+from typing import TypeGuard
 
 from django.conf import settings
 from django.contrib.auth import authenticate
@@ -11,7 +12,7 @@ from django.core.handlers.asgi import ASGIRequest
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.functions import Now
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import HttpRequest, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
 from django.utils import timezone
 
@@ -36,42 +37,42 @@ def method_not_allowed(method):
     )
 
 
-def api_user(request, role=None):
+def api_user(request: HttpRequest, role: str | None = None) -> User | JsonResponse:
     user = token_user(request)
     if user is None:
-        return None, error_response(
+        return error_response(
             "A valid bearer token is required.", code="UNAUTHENTICATED", status=401,
             headers={"WWW-Authenticate": "Bearer"},
         )
     if role is not None and user.role != role:
-        return None, error_response("This role cannot perform that action.", code="FORBIDDEN", status=403)
-    return user, None
+        return error_response("This role cannot perform that action.", code="FORBIDDEN", status=403)
+    return user
 
 
-def rider_for_request(request, rider_id):
-    user, error = api_user(request, User.Role.RIDER)
-    if error:
-        return None, error
+def rider_for_request(request: HttpRequest, rider_id: str) -> Rider | JsonResponse:
+    user = api_user(request, User.Role.RIDER)
+    if isinstance(user, JsonResponse):
+        return user
     try:
         rider = Rider.objects.filter(pk=rider_id, owner=user).first()
     except ValidationError:
         rider = None
     if rider is None:
-        return None, error_response("Rider not found.", code="NOT_FOUND", status=404)
-    return rider, None
+        return error_response("Rider not found.", code="NOT_FOUND", status=404)
+    return rider
 
 
 def login(request):
     if request.method != "POST":
         return method_not_allowed("POST")
-    body, error = read_json(request)
-    if error:
-        return error_response(error)
+    body = read_json(request)
+    if isinstance(body, JsonResponse):
+        return body
     username, password = body.get("username"), body.get("password")
     if not has_text(username) or not has_text(password) or len(username) > 150 or len(password) > 1024:
         return error_response("A valid username and password are required.")
     user = authenticate(request, username=username, password=password)
-    if user is None:
+    if not isinstance(user, User):
         return error_response("Invalid credentials.", code="UNAUTHENTICATED", status=401)
     actor_id = user.pk
     if user.role == User.Role.RESTAURANT:
@@ -87,34 +88,36 @@ def reject_json_constant(value):
     raise ValueError(f"Invalid JSON number: {value}.")
 
 
-def read_json(request, *, optional=False):
+def read_json(request: HttpRequest, *, optional: bool = False) -> dict[str, object] | JsonResponse:
     body = request.body
     if optional and not body:
-        return {}, None
+        return {}
     try:
         data = json.loads(body, parse_constant=reject_json_constant)
     except ValueError:
-        return None, "Expected a valid JSON object."
+        return error_response("Expected a valid JSON object.")
     if not isinstance(data, dict):
-        return None, "Expected a JSON object."
-    return data, None
+        return error_response("Expected a JSON object.")
+    return data
 
 
-def has_text(value):
+def has_text(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip()) and "\x00" not in value
 
 
-def number_in_range(value, minimum, maximum):
-    return type(value) in (int, float) and minimum <= value <= maximum
+def number_in_range(value: object, minimum: float, maximum: float) -> TypeGuard[int | float]:
+    return (type(value) is int or type(value) is float) and minimum <= value <= maximum
 
 
-def location_error(data):
+def read_location(data: object) -> tuple[float, float] | JsonResponse:
     if not isinstance(data, dict):
-        return "Location must be an object."
-    for name, limit in (("lat", 90), ("lng", 180)):
-        if not number_in_range(data.get(name), -limit, limit):
-            return f"{name} must be a number between {-limit} and {limit}."
-    return None
+        return error_response("Location must be an object.")
+    lat, lng = data.get("lat"), data.get("lng")
+    if not number_in_range(lat, -90, 90):
+        return error_response("lat must be a number between -90 and 90.")
+    if not number_in_range(lng, -180, 180):
+        return error_response("lng must be a number between -180 and 180.")
+    return lat, lng
 
 
 def order_json(order):
@@ -155,15 +158,15 @@ def workbench(request):
 def create_order(request):
     if request.method != "POST":
         return method_not_allowed("POST")
-    user, error = api_user(request, User.Role.CUSTOMER)
-    if error:
-        return error
+    user = api_user(request, User.Role.CUSTOMER)
+    if isinstance(user, JsonResponse):
+        return user
     key = request.headers.get("Idempotency-Key", "").strip()
     if not key:
         return error_response("Idempotency-Key header is required.")
-    body, error = read_json(request)
-    if error:
-        return error_response(error)
+    body = read_json(request)
+    if isinstance(body, JsonResponse):
+        return body
     total = body.get("total")
     if not number_in_range(total, 0, 10**12):
         return error_response("total must be a non-negative finite number up to 10^12.")
@@ -178,11 +181,9 @@ def create_order(request):
         return error_response("Restaurant not found.", code="NOT_FOUND", status=404)
     delivery = None
     if "delivery_location" in body:
-        location = body["delivery_location"]
-        error = location_error(location)
-        if error:
-            return error_response(error)
-        delivery = (location["lat"], location["lng"])
+        delivery = read_location(body["delivery_location"])
+        if isinstance(delivery, JsonResponse):
+            return delivery
     try:
         order, created = orders.create_order(
             customer=user, restaurant=restaurant, total=Decimal(str(total)),
@@ -201,9 +202,9 @@ def create_order(request):
 def get_order(request, order_id):
     if request.method != "GET":
         return method_not_allowed("GET")
-    user, error = api_user(request)
-    if error:
-        return error
+    user = api_user(request)
+    if isinstance(user, JsonResponse):
+        return user
     order = visible_order(user, order_id)
     if order is None:
         return error_response("Order not found.", code="NOT_FOUND", status=404)
@@ -213,12 +214,12 @@ def get_order(request, order_id):
 def update_status(request, order_id):
     if request.method != "POST":
         return method_not_allowed("POST")
-    user, error = api_user(request)
-    if error:
-        return error
-    body, error = read_json(request)
-    if error:
-        return error_response(error)
+    user = api_user(request)
+    if isinstance(user, JsonResponse):
+        return user
+    body = read_json(request)
+    if isinstance(body, JsonResponse):
+        return body
     status = body.get("status")
     if not has_text(status):
         return error_response("status must be a non-empty string.")
@@ -251,9 +252,9 @@ def update_status(request, order_id):
 def track_order(request, order_id):
     if request.method != "GET":
         return method_not_allowed("GET")
-    user, error = api_user(request, User.Role.CUSTOMER)
-    if error:
-        return error
+    user = api_user(request, User.Role.CUSTOMER)
+    if isinstance(user, JsonResponse):
+        return user
     order = visible_order(user, order_id)
     if order is None:
         return error_response("Order not found.", code="NOT_FOUND", status=404)
@@ -267,29 +268,30 @@ def track_order(request, order_id):
 def update_location(request, rider_id):
     if request.method != "POST":
         return method_not_allowed("POST")
-    rider, error = rider_for_request(request, rider_id)
-    if error:
-        return error
-    body, error = read_json(request)
-    if error:
-        return error_response(error)
-    error = location_error(body)
-    if error:
-        return error_response(error)
+    rider = rider_for_request(request, rider_id)
+    if isinstance(rider, JsonResponse):
+        return rider
+    body = read_json(request)
+    if isinstance(body, JsonResponse):
+        return body
+    location = read_location(body)
+    if isinstance(location, JsonResponse):
+        return location
+    lat, lng = location
     RiderLocation.objects.update_or_create(
-        rider=rider, defaults={"lat": body["lat"], "lng": body["lng"], "seen_at": Now()},
+        rider=rider, defaults={"lat": lat, "lng": lng, "seen_at": Now()},
     )
     return JsonResponse({
-        "rider_id": rider.pk, "lat": body["lat"], "lng": body["lng"], "online": True,
+        "rider_id": rider.pk, "lat": lat, "lng": lng, "online": True,
     })
 
 
 def list_offers(request, rider_id):
     if request.method != "GET":
         return method_not_allowed("GET")
-    rider, error = rider_for_request(request, rider_id)
-    if error:
-        return error
+    rider = rider_for_request(request, rider_id)
+    if isinstance(rider, JsonResponse):
+        return rider
     return JsonResponse({
         "offers": [{"offer_id": offer.pk, "order_id": offer.order_id} for offer in dispatch.pending_offers(rider)],
     })
@@ -298,12 +300,12 @@ def list_offers(request, rider_id):
 def accept_offer(request, rider_id, offer_id):
     if request.method != "POST":
         return method_not_allowed("POST")
-    rider, error = rider_for_request(request, rider_id)
-    if error:
-        return error
-    _, error = read_json(request, optional=True)
-    if error:
-        return error_response(error)
+    rider = rider_for_request(request, rider_id)
+    if isinstance(rider, JsonResponse):
+        return rider
+    body = read_json(request, optional=True)
+    if isinstance(body, JsonResponse):
+        return body
     try:
         offer = dispatch.accept_offer(rider=rider, offer_id=offer_id)
     except (Offer.DoesNotExist, ValidationError):
@@ -335,9 +337,9 @@ def payment_webhook(request):
         return error_response("Invalid payment signature.", code="INVALID_SIGNATURE", status=401)
     if abs(int(timestamp) - int(timezone.now().timestamp())) > 300:
         return error_response("Payment signature has expired.", code="STALE_SIGNATURE", status=401)
-    event, error = read_json(request)
-    if error:
-        return error_response(error)
+    event = read_json(request)
+    if isinstance(event, JsonResponse):
+        return event
     event_id = event.get("id")
     if not has_text(event_id):
         return error_response("id must be a non-empty string.")
@@ -346,13 +348,15 @@ def payment_webhook(request):
     data = event.get("data")
     if not isinstance(data, dict):
         return error_response("data must be an object.")
-    if not has_text(data.get("order_id")):
+    order_id = data.get("order_id")
+    if not has_text(order_id):
         return error_response("order_id must be a non-empty string.")
-    if not number_in_range(data.get("amount"), 0, 10**12):
+    amount = data.get("amount")
+    if not number_in_range(amount, 0, 10**12):
         return error_response("data.amount must be a non-negative finite number up to 10^12.")
     try:
         _, created = orders.record_payment(
-            order_id=data["order_id"], event_id=event_id, amount=Decimal(str(data["amount"])),
+            order_id=order_id, event_id=event_id, amount=Decimal(str(amount)),
         )
     except (Order.DoesNotExist, ValidationError):
         return error_response("Order not found.", code="NOT_FOUND", status=404)
@@ -366,14 +370,14 @@ def payment_webhook(request):
 def ask_support(request):
     if request.method != "POST":
         return method_not_allowed("POST")
-    user, error = api_user(request)
-    if error:
-        return error
+    user = api_user(request)
+    if isinstance(user, JsonResponse):
+        return user
     if user.role not in (User.Role.CUSTOMER, User.Role.ADMIN):
         return error_response("This role cannot ask support.", code="FORBIDDEN", status=403)
-    body, error = read_json(request)
-    if error:
-        return error_response(error)
+    body = read_json(request)
+    if isinstance(body, JsonResponse):
+        return body
     order_id = body.get("order_id")
     if not has_text(order_id):
         return error_response("order_id must be a non-empty string.")
@@ -392,9 +396,9 @@ def create_actors(request):
     if not settings.EVAL_ENABLED:
         return error_response("Endpoint not found.", code="NOT_FOUND", status=404)
 
-    body, error = read_json(request)
-    if error:
-        return error_response(error)
+    body = read_json(request)
+    if isinstance(body, JsonResponse):
+        return body
     roles = ("riders", "restaurants", "customers")
     counts = {}
     for role in roles:
@@ -405,12 +409,11 @@ def create_actors(request):
     capacity = body.get("rider_capacity")
     if type(capacity) is not int or not 1 <= capacity <= 2147483647:
         return error_response("rider_capacity must be a positive 32-bit integer.")
-    error = location_error(body.get("near"))
-    if error:
-        return error_response(error)
-
-    near = {"lat": body["near"]["lat"], "lng": body["near"]["lng"]}
-    actors = {}
+    near = read_location(body.get("near"))
+    if isinstance(near, JsonResponse):
+        return near
+    lat, lng = near
+    actors: dict[str, list[dict[str, object]]] = {}
     with transaction.atomic():
         for group, role in zip(roles, (User.Role.RIDER, User.Role.RESTAURANT, User.Role.CUSTOMER)):
             users = [User(role=role) for _ in range(counts[group])]
@@ -419,12 +422,16 @@ def create_actors(request):
                 user.set_unusable_password()
             User.objects.bulk_create(users)
             if role == User.Role.RIDER:
-                profiles = [Rider(owner=user, capacity=capacity) for user in users]
-                Rider.objects.bulk_create(profiles)
-                RiderLocation.objects.bulk_create([RiderLocation(rider=rider, **near) for rider in profiles])
+                riders = [Rider(owner=user, capacity=capacity) for user in users]
+                Rider.objects.bulk_create(riders)
+                RiderLocation.objects.bulk_create([
+                    RiderLocation(rider=rider, lat=lat, lng=lng) for rider in riders
+                ])
+                profiles = riders
             elif role == User.Role.RESTAURANT:
-                profiles = [Restaurant(owner=user, **near) for user in users]
-                Restaurant.objects.bulk_create(profiles)
+                restaurants = [Restaurant(owner=user, lat=lat, lng=lng) for user in users]
+                Restaurant.objects.bulk_create(restaurants)
+                profiles = restaurants
             else:
                 profiles = users
             actors[group] = [

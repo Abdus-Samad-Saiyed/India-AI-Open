@@ -3,12 +3,13 @@ from uuid import UUID
 
 import jwt
 from django.conf import settings
+from django.http import HttpRequest
 from django.utils import timezone
 
 from .models import User
 
 
-def issue_token(user):
+def issue_token(user: User) -> str:
     now = timezone.now()
     return jwt.encode(
         {
@@ -19,7 +20,7 @@ def issue_token(user):
     )
 
 
-def token_user(request):
+def token_user(request: HttpRequest) -> User | None:
     parts = request.headers.get("Authorization", "").split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None

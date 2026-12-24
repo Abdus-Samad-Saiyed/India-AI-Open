@@ -1,7 +1,9 @@
 import asyncio
 import json
+from collections.abc import AsyncIterator, Iterator
 from math import ceil
 from time import sleep
+from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from django.db import close_old_connections, connection
@@ -41,7 +43,7 @@ def tracking_snapshot(order):
     }
 
 
-def tracking_ticks(order_id, customer_id):
+def tracking_ticks(order_id: UUID, customer_id: UUID) -> Iterator[tuple[str, bool]]:
     previous = None
     for second in range(120):
         order = Order.objects.select_related("restaurant").filter(
@@ -61,22 +63,22 @@ def tracking_ticks(order_id, customer_id):
         yield event, order.status in (OrderStatus.DELIVERED, OrderStatus.CANCELLED)
 
 
-def tracking_stream(order_id, customer_id):
+def tracking_stream(order_id: UUID, customer_id: UUID) -> Iterator[bytes]:
     for event, finished in tracking_ticks(order_id, customer_id):
         if event:
-            yield event
+            yield event.encode("utf-8")
         if finished:
             return
         sleep(1)
 
 
-async def async_tracking_stream(order_id, customer_id):
+async def async_tracking_stream(order_id: UUID, customer_id: UUID) -> AsyncIterator[bytes]:
     ticks = tracking_ticks(order_id, customer_id)
     next_tick = sync_to_async(next)
     while (tick := await next_tick(ticks, None)) is not None:
         event, finished = tick
         if event:
-            yield event
+            yield event.encode("utf-8")
         if finished:
             return
         await asyncio.sleep(1)
