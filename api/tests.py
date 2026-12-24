@@ -1,10 +1,12 @@
 """Contract smoke tests; never claim to test unimplemented business logic."""
 import json
+from decimal import Decimal
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from .auth import issue_token
-from .models import Restaurant, Rider, RiderLocation, User
+from .models import DispatchJob, Restaurant, Rider, RiderLocation, User
+from .orders import record_payment
 
 
 class ContractTests(SimpleTestCase):
@@ -20,37 +22,6 @@ class ContractTests(SimpleTestCase):
 
     def test_health(self):
         self.assert_stub(self.client.get("/api/health"))
-
-    def test_create_order(self):
-        response = self.post("/api/orders", {"total": 120}, HTTP_IDEMPOTENCY_KEY="test-1")
-        self.assert_stub(response, 201)
-        self.assertEqual(set(response.json()), {"id", "status", "total"})
-        self.assertEqual(response.json()["status"], "PLACED")
-        self.assertEqual(response.json()["total"], 120)
-        self.assertEqual(response["Location"], f"/api/orders/{response.json()['id']}")
-
-    def test_missing_idempotency_key(self):
-        response = self.post("/api/orders")
-        self.assert_stub(response, 400)
-        self.assertEqual(response.json()["error"]["code"], "INVALID_REQUEST")
-
-    def test_mock_order_id_is_deterministic(self):
-        first = self.post("/api/orders", HTTP_IDEMPOTENCY_KEY="same-key")
-        second = self.post("/api/orders", HTTP_IDEMPOTENCY_KEY="same-key")
-        other = self.post("/api/orders", HTTP_IDEMPOTENCY_KEY="different-key")
-        self.assertEqual(first.json()["id"], second.json()["id"])
-        self.assertNotEqual(first.json()["id"], other.json()["id"])
-
-    def test_order_read(self):
-        response = self.client.get("/api/orders/order-1")
-        self.assert_stub(response)
-        self.assertEqual(response.json()["id"], "order-1")
-
-    def test_status(self):
-        response = self.post("/api/orders/order-1/status", {"status": "READY"})
-        self.assert_stub(response)
-        self.assertEqual(response.json()["status"], "READY")
-        self.assert_stub(self.post("/api/orders/order-1/status", {"status": "UNKNOWN"}), 400)
 
     def test_offers(self):
         response = self.client.get("/api/riders/rider-1/offers")
@@ -108,8 +79,8 @@ class ContractTests(SimpleTestCase):
         response = self.client.get("/api/orders")
         self.assert_stub(response, 405)
         self.assertEqual(response["Allow"], "POST")
-        response = self.client.post("/api/orders", data="{", content_type="application/json",
-                                    HTTP_IDEMPOTENCY_KEY="bad")
+        with override_settings(EVAL_ENABLED=True):
+            response = self.client.post("/api/eval/actors", data="{", content_type="application/json")
         self.assert_stub(response, 400)
 
     def test_docs_cover_all_contract_paths(self):
@@ -193,3 +164,65 @@ class ActorTests(TestCase):
             content_type="application/json", headers={"Authorization": f"Bearer {issue_token(user)}"},
         )
         self.assertEqual(response.status_code, 401)
+
+class OrderApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.buyer = User.objects.create_user(username="order-buyer")
+        cls.other = User.objects.create_user(username="other-buyer")
+        cls.owner = User.objects.create_user(username="order-kitchen", role=User.Role.RESTAURANT)
+        cls.restaurant = Restaurant.objects.create(owner=cls.owner)
+
+    def post(self, path, body, user, **headers):
+        return self.client.post(
+            path, body, content_type="application/json",
+            headers={"Authorization": f"Bearer {issue_token(user)}", **headers},
+        )
+
+    def place(self, **changes):
+        return self.post(
+            "/api/orders", {"restaurant_id": str(self.restaurant.pk), "total": 250, **changes},
+            self.buyer, **{"Idempotency-Key": "lunch"},
+        )
+
+    def test_order_replay_and_visibility(self):
+        first = self.place()
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(first.json()["status"], "PLACED")
+        replay = self.place()
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json(), first.json())
+        self.assertEqual(self.place(total=255).status_code, 409)
+        self.assertEqual(self.place(delivery_location={"lat": 1, "lng": 1}).status_code, 409)
+        route = first["Location"]
+        self.assertEqual(self.client.get(route).status_code, 401)
+        response = self.client.get(route, headers={"Authorization": f"Bearer {issue_token(self.other)}"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            self.client.get(route, headers={"Authorization": f"Bearer {issue_token(self.owner)}"}).json(),
+            first.json(),
+        )
+
+    def test_acceptance_and_ready_follow_paid_order(self):
+        first = self.place()
+        route = first["Location"] + "/status"
+        order_id = first.json()["id"]
+        self.assertEqual(self.post(route, {"status": "READY"}, self.owner).status_code, 409)
+        self.assertEqual(self.post(route, {"status": "ACCEPTED"}, self.owner).status_code, 409)
+        record_payment(order_id=order_id, event_id="api-event", amount=Decimal("250"))
+        self.assertEqual(self.post(route, {"status": "ACCEPTED"}, self.owner).status_code, 200)
+        self.assertEqual(self.post(route, {"status": "CANCELLED"}, self.buyer).status_code, 409)
+        self.assertEqual(self.post(route, {"status": "READY"}, self.owner).json()["status"], "READY")
+        self.assertTrue(DispatchJob.objects.filter(order_id=order_id).exists())
+        admin = User.objects.create_user(username="ops", role=User.Role.ADMIN)
+        self.assertEqual(self.post(route, {"status": "CANCELLED"}, admin).json()["status"], "CANCELLED")
+        self.assertFalse(DispatchJob.objects.filter(order_id=order_id).exists())
+
+    def test_missing_key_and_malformed_json(self):
+        response = self.post("/api/orders", {"total": 250}, self.buyer)
+        self.assertEqual(response.json()["error"]["code"], "INVALID_REQUEST")
+        response = self.client.post(
+            "/api/orders", "{", content_type="application/json",
+            headers={"Authorization": f"Bearer {issue_token(self.buyer)}", "Idempotency-Key": "bad"},
+        )
+        self.assertEqual(response.status_code, 400)

@@ -1,7 +1,7 @@
 """Temporary responses for the Tomato API."""
 
 import json
-from uuid import NAMESPACE_URL, uuid5
+from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth import authenticate
@@ -10,8 +10,9 @@ from django.db import transaction
 from django.db.models.functions import Now
 from django.http import JsonResponse, StreamingHttpResponse
 
+from . import orders
 from .auth import issue_token, token_user
-from .models import OrderStatus, Restaurant, Rider, RiderLocation, User
+from .models import Order, OrderStatus, Restaurant, Rider, RiderLocation, User
 
 
 STUB_HEADERS = {"X-Tomato-Mode": "stub"}
@@ -120,6 +121,27 @@ def order_fixture(order_id, status="PLACED", total=DEMO_TOTAL):
     return {"id": order_id, "status": status, "total": total}
 
 
+def order_json(order):
+    return {
+        "id": str(order.pk), "status": order.status, "total": float(order.total),
+        "paid": order.paid_at is not None,
+    }
+
+
+def visible_order(user, order_id):
+    queryset = Order.objects.select_related("restaurant")
+    if user.role == User.Role.CUSTOMER:
+        queryset = queryset.filter(customer=user)
+    elif user.role == User.Role.RESTAURANT:
+        queryset = queryset.filter(restaurant__owner=user)
+    elif user.role != User.Role.ADMIN:
+        return None
+    try:
+        return queryset.filter(pk=order_id).first()
+    except ValidationError:
+        return None
+
+
 def health(request):
     if request.method != "GET":
         return method_not_allowed("GET")
@@ -129,34 +151,67 @@ def health(request):
 def create_order(request):
     if request.method != "POST":
         return method_not_allowed("POST")
+    user, error = api_user(request, User.Role.CUSTOMER)
+    if error:
+        return error
     key = request.headers.get("Idempotency-Key", "").strip()
     if not key:
         return error_response("Idempotency-Key header is required.")
     body, error = read_json(request)
     if error:
         return error_response(error)
-    total = body.get("total", DEMO_TOTAL)
+    total = body.get("total")
     if not number_in_range(total, 0, 10**12):
         return error_response("total must be a non-negative finite number up to 10^12.")
-
-    # Derive a repeatable fixture ID without storing the order.
-    order_id = str(uuid5(NAMESPACE_URL, "tomato-stub:" + key))
-    return stub_response(
-        order_fixture(order_id, total=total),
-        status=201,
-        headers={"Location": f"/api/orders/{order_id}"},
+    restaurant_id = body.get("restaurant_id")
+    if not has_text(restaurant_id):
+        return error_response("restaurant_id is required.")
+    try:
+        restaurant = Restaurant.objects.filter(pk=restaurant_id, owner__is_active=True).first()
+    except ValidationError:
+        restaurant = None
+    if restaurant is None:
+        return error_response("Restaurant not found.", code="NOT_FOUND", status=404)
+    delivery = None
+    if "delivery_location" in body:
+        location = body["delivery_location"]
+        error = location_error(location)
+        if error:
+            return error_response(error)
+        delivery = (location["lat"], location["lng"])
+    try:
+        order, created = orders.create_order(
+            customer=user, restaurant=restaurant, total=Decimal(str(total)),
+            idempotency_key=key, delivery=delivery,
+        )
+    except orders.IdempotencyConflict as exc:
+        return error_response(str(exc), code="IDEMPOTENCY_CONFLICT", status=409)
+    except ValueError as exc:
+        return error_response(str(exc))
+    return JsonResponse(
+        order_json(order), status=201 if created else 200,
+        headers={"Location": f"/api/orders/{order.pk}"},
     )
 
 
 def get_order(request, order_id):
     if request.method != "GET":
         return method_not_allowed("GET")
-    return stub_response(order_fixture(order_id))
+    user, error = api_user(request)
+    if error:
+        return error
+    order = visible_order(user, order_id)
+    if order is None:
+        return error_response("Order not found.", code="NOT_FOUND", status=404)
+    return JsonResponse(order_json(order))
 
 
 def update_status(request, order_id):
     if request.method != "POST":
         return method_not_allowed("POST")
+    user, error = api_user(request)
+    if error:
+        return error
     body, error = read_json(request)
     if error:
         return error_response(error)
@@ -165,7 +220,26 @@ def update_status(request, order_id):
         return error_response("status must be a non-empty string.")
     if status not in ORDER_STATUSES:
         return error_response("Unknown order status.")
-    return stub_response(order_fixture(order_id, status=status))
+    order = visible_order(user, order_id)
+    if order is None:
+        return error_response("Order not found.", code="NOT_FOUND", status=404)
+    try:
+        if status == OrderStatus.CANCELLED:
+            order = orders.cancel_order(order_id=order.pk, user=user)
+        elif status in (OrderStatus.ACCEPTED, OrderStatus.READY):
+            if user.role != User.Role.RESTAURANT:
+                raise PermissionError("Only the order's restaurant can do that.")
+            if status == OrderStatus.ACCEPTED:
+                order = orders.accept_order(order_id=order.pk, restaurant=order.restaurant)
+            else:
+                order = orders.mark_order_ready(order_id=order.pk, restaurant=order.restaurant)
+        else:
+            raise ValueError("That status change is unavailable.")
+    except PermissionError as exc:
+        return error_response(str(exc), code="FORBIDDEN", status=403)
+    except ValueError as exc:
+        return error_response(str(exc), code="INVALID_TRANSITION", status=409)
+    return JsonResponse(order_json(order))
 
 
 def track_order(request, order_id):

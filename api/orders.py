@@ -9,7 +9,7 @@ class IdempotencyConflict(ValueError):
     """The key is already tied to a different order request."""
 
 
-def create_order(*, customer, restaurant, total, idempotency_key):
+def create_order(*, customer, restaurant, total, idempotency_key, delivery=None):
     """Return (order, created) for the customer's order request."""
     if customer.role != User.Role.CUSTOMER:
         raise ValueError("Only customers can create orders.")
@@ -24,12 +24,16 @@ def create_order(*, customer, restaurant, total, idempotency_key):
     ):
         raise ValueError("Total must be a decimal from 0 to 10^12 with at most two decimal places.")
 
+    lat, lng = delivery if delivery is not None else (None, None)
     order, created = Order.objects.get_or_create(
         customer=customer,
         idempotency_key=key,
-        defaults={"restaurant": restaurant, "total": total},
+        defaults={"restaurant": restaurant, "total": total, "delivery_lat": lat, "delivery_lng": lng},
     )
-    if not created and (order.restaurant_id != restaurant.pk or order.total != total):
+    if not created and (
+        order.restaurant_id != restaurant.pk or order.total != total
+        or (order.delivery_lat, order.delivery_lng) != (lat, lng)
+    ):
         raise IdempotencyConflict("This idempotency key was already used for a different order.")
     return order, created
 
@@ -84,4 +88,23 @@ def mark_order_ready(*, order_id, restaurant):
         order.save(update_fields=["status"])
         DispatchJob.objects.create(order=order)
 
+    return order
+
+
+def cancel_order(*, order_id, user):
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=order_id)
+        if user.role == User.Role.ADMIN:
+            allowed = (OrderStatus.PLACED, OrderStatus.ACCEPTED, OrderStatus.READY)
+        elif user.role == User.Role.CUSTOMER and order.customer_id == user.pk:
+            allowed = (OrderStatus.PLACED,)
+        elif user.role == User.Role.RESTAURANT and order.restaurant.owner_id == user.pk:
+            allowed = (OrderStatus.PLACED, OrderStatus.ACCEPTED)
+        else:
+            raise PermissionError("This account cannot cancel the order.")
+        if order.status not in allowed:
+            raise ValueError("The order cannot be cancelled at its current status.")
+        order.status = OrderStatus.CANCELLED
+        order.save(update_fields=["status"])
+        DispatchJob.objects.filter(order=order).delete()
     return order

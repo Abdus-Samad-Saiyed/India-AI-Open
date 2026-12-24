@@ -80,6 +80,8 @@ class Order(models.Model):
         max_length=10, choices=OrderStatus.choices, default=OrderStatus.PLACED,
     )
     total = models.DecimalField(max_digits=15, decimal_places=2)
+    delivery_lat = models.FloatField(null=True, blank=True)
+    delivery_lng = models.FloatField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=255)
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(null=True, blank=True)
