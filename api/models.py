@@ -56,6 +56,7 @@ class Order(models.Model):
     total = models.DecimalField(max_digits=15, decimal_places=2)
     idempotency_key = models.CharField(max_length=255)
     created_at = models.DateTimeField(auto_now_add=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -70,4 +71,17 @@ class Order(models.Model):
                 condition=models.Q(status__in=OrderStatus.values),
                 name="order_status_valid",
             ),
+            models.CheckConstraint(
+                condition=models.Q(paid_at__isnull=False) | models.Q(
+                    status__in=[OrderStatus.PLACED, OrderStatus.CANCELLED],
+                ),
+                name="order_requires_payment_after_placement",
+            ),
         ]
+
+
+class PaymentEvent(models.Model):
+    event_id = models.CharField(max_length=255, unique=True)
+    order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name="payment_events")
+    amount = models.DecimalField(max_digits=15, decimal_places=2)
+    received_at = models.DateTimeField(auto_now_add=True)

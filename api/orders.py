@@ -1,6 +1,8 @@
 from decimal import Decimal
 
-from .models import MAX_ORDER_TOTAL, Order, User
+from django.db import transaction
+
+from .models import MAX_ORDER_TOTAL, Order, OrderStatus, PaymentEvent, User
 
 
 class IdempotencyConflict(ValueError):
@@ -30,3 +32,41 @@ def create_order(*, customer, restaurant, total, idempotency_key):
     if not created and (order.restaurant_id != restaurant.pk or order.total != total):
         raise IdempotencyConflict("This idempotency key was already used for a different order.")
     return order, created
+
+
+def record_payment(*, order_id, event_id, amount):
+    """Record an already verified payment event and return (event, created)."""
+    if not isinstance(event_id, str) or not event_id.strip() or len(event_id) > 255:
+        raise ValueError("A payment event ID of 1 to 255 characters is required.")
+
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=order_id)
+        if not isinstance(amount, Decimal) or not amount.is_finite() or amount != order.total:
+            raise ValueError("Payment amount must match the order total.")
+
+        event, created = PaymentEvent.objects.get_or_create(
+            event_id=event_id, defaults={"order": order, "amount": amount},
+        )
+        if not created and (event.order_id != order.pk or event.amount != amount):
+            raise ValueError("This payment event ID was already used for a different payment.")
+        if created and order.paid_at is None:
+            order.paid_at = event.received_at
+            order.save(update_fields=["paid_at"])
+
+    return event, created
+
+
+def accept_order(*, order_id, restaurant):
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=order_id)
+        if order.restaurant_id != restaurant.pk:
+            raise PermissionError("Only the order's restaurant can accept it.")
+        if order.status != OrderStatus.PLACED:
+            raise ValueError("Only placed orders can be accepted.")
+        if order.paid_at is None:
+            raise ValueError("Payment is required before accepting the order.")
+
+        order.status = OrderStatus.ACCEPTED
+        order.save(update_fields=["status"])
+
+    return order

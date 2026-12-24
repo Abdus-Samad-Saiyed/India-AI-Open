@@ -49,6 +49,8 @@ The stub views live in [api/views.py](api/views.py), and the routes are in [toma
 
 The first migration creates tables for users, restaurants, and orders. [api/orders.py](api/orders.py) creates a `PLACED` order for a customer and returns the same order when the customer retries with the same key and order details. The tests call this function directly.
 
+The same file records a payment event after verification and lets the order's restaurant accept a paid `PLACED` order. These functions currently run through the tests. The webhook and status routes still return fixtures.
+
 Local development uses SQLite by default. To run on PostgreSQL, set the `POSTGRES_*` values from [.env.example](.env.example) for a database and role you created, then run `migrate` and `test` again. The test role needs permission to create Django's separate test database. The concurrent retry test runs on PostgreSQL.
 
 [API conventions](docs/CONTRACT.md) · [Proposed order model](docs/ORDER_DESIGN.md) · [Requirements checklist](docs/REQUIREMENTS.md) · [Engineering decisions](docs/DECISIONS.md)

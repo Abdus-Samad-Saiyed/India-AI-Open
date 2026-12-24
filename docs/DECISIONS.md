@@ -178,6 +178,16 @@ SQLite is the default for local setup. PostgreSQL is the target for concurrent w
 
 See the [models](../api/models.py), [creation function](../api/orders.py), and [tests](../api/test_orders.py).
 
+## DEC-016 — Require payment before acceptance
+
+**24 December 2026.** Abdus asked to record payments and enforce `PLACED → ACCEPTED` in the order functions. Codex added the payment event table, the payment timestamp, and the acceptance check. The HTTP views still return fixtures.
+
+A matching event records the first payment time. A retry with the same provider event ID returns the existing event, and a new event ID preserves the first timestamp. Keep payment separate from order status so the restaurant can decide when to accept a paid order.
+
+Both functions lock the order row in PostgreSQL before making changes. Payment recording updates the event and timestamp in one transaction. Acceptance checks the restaurant, current status, and payment timestamp while holding that same lock. A database constraint also prevents an unpaid order from being written as accepted.
+
+The new migration preserved an existing `PLACED` order in PostgreSQL. All 35 tests passed there. SQLite passed 34 with the PostgreSQL concurrency test skipped. The 63 sampled HTTP responses matched the previous skeleton. [Order functions](../api/orders.py) · [Tests](../api/test_orders.py)
+
 ---
 
 # Instructions for maintaining this log

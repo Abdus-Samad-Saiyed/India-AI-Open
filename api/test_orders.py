@@ -6,8 +6,8 @@ from unittest import skipUnless
 from django.db import IntegrityError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 
-from .models import Order, OrderStatus, Restaurant, User
-from .orders import IdempotencyConflict, create_order
+from .models import Order, OrderStatus, PaymentEvent, Restaurant, User
+from .orders import IdempotencyConflict, accept_order, create_order, record_payment
 
 
 class CreateOrderTests(TestCase):
@@ -115,6 +115,104 @@ class CreateOrderTests(TestCase):
                 total=Decimal("250.00"), idempotency_key="lunch",
             )
         self.assertFalse(Order.objects.exists())
+
+
+class PaymentAcceptanceTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.customer = User.objects.create_user(username="buyer")
+        owner = User.objects.create_user(username="kitchen", role=User.Role.RESTAURANT)
+        cls.restaurant = Restaurant.objects.create(owner=owner)
+        cls.order, _ = create_order(
+            customer=cls.customer, restaurant=cls.restaurant,
+            total=Decimal("250.00"), idempotency_key="lunch",
+        )
+
+    def test_payment_keeps_order_placed_until_restaurant_accepts(self):
+        event, created = record_payment(
+            order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("250.00"),
+        )
+
+        self.order.refresh_from_db()
+        self.assertTrue(created)
+        self.assertEqual(self.order.paid_at, event.received_at)
+        self.assertEqual(self.order.status, OrderStatus.PLACED)
+
+        accept_order(order_id=self.order.pk, restaurant=self.restaurant)
+
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, OrderStatus.ACCEPTED)
+
+    def test_unpaid_order_cannot_be_accepted(self):
+        with self.assertRaisesMessage(ValueError, "Payment is required"):
+            accept_order(order_id=self.order.pk, restaurant=self.restaurant)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, OrderStatus.PLACED)
+
+    def test_wrong_restaurant_cannot_accept_paid_order(self):
+        record_payment(order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("250.00"))
+        other_owner = User.objects.create_user(username="other-kitchen", role=User.Role.RESTAURANT)
+        other_restaurant = Restaurant.objects.create(owner=other_owner)
+
+        with self.assertRaises(PermissionError):
+            accept_order(order_id=self.order.pk, restaurant=other_restaurant)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, OrderStatus.PLACED)
+
+    def test_duplicate_payment_returns_existing_event(self):
+        first, _ = record_payment(
+            order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("250.00"),
+        )
+        repeat, created = record_payment(
+            order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("250"),
+        )
+
+        self.order.refresh_from_db()
+        self.assertFalse(created)
+        self.assertEqual(repeat.pk, first.pk)
+        self.assertEqual(self.order.paid_at, first.received_at)
+        self.assertEqual(PaymentEvent.objects.count(), 1)
+
+    def test_second_payment_event_preserves_first_payment_time(self):
+        first, _ = record_payment(
+            order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("250.00"),
+        )
+        record_payment(order_id=self.order.pk, event_id="evt-second", amount=Decimal("250.00"))
+
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.paid_at, first.received_at)
+        self.assertEqual(PaymentEvent.objects.count(), 2)
+
+    def test_payment_amount_must_match_total(self):
+        with self.assertRaisesMessage(ValueError, "Payment amount must match the order total."):
+            record_payment(order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("249.00"))
+        self.order.refresh_from_db()
+        self.assertIsNone(self.order.paid_at)
+        self.assertFalse(PaymentEvent.objects.exists())
+
+    def test_payment_id_cannot_be_reused_for_another_order(self):
+        record_payment(order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("250.00"))
+        other_order, _ = create_order(
+            customer=self.customer, restaurant=self.restaurant,
+            total=Decimal("250.00"), idempotency_key="dinner",
+        )
+
+        with self.assertRaisesMessage(ValueError, "payment event ID was already used"):
+            record_payment(order_id=other_order.pk, event_id="evt-lunch", amount=Decimal("250.00"))
+        other_order.refresh_from_db()
+        self.assertIsNone(other_order.paid_at)
+        self.assertEqual(PaymentEvent.objects.count(), 1)
+
+    def test_accepted_order_cannot_be_accepted_again(self):
+        record_payment(order_id=self.order.pk, event_id="evt-lunch", amount=Decimal("250.00"))
+        accept_order(order_id=self.order.pk, restaurant=self.restaurant)
+
+        with self.assertRaisesMessage(ValueError, "Only placed orders can be accepted."):
+            accept_order(order_id=self.order.pk, restaurant=self.restaurant)
+
+    def test_database_rejects_accepting_an_unpaid_order(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Order.objects.filter(pk=self.order.pk).update(status=OrderStatus.ACCEPTED)
 
 
 @skipUnless(connection.vendor == "postgresql", "Run concurrent order creation on PostgreSQL.")

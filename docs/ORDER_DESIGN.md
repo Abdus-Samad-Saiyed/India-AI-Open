@@ -4,6 +4,8 @@ Proposed for review on 23 December 2026. The current API still serves fixtures. 
 
 The first migration implements only `User`, `Restaurant`, and `Order`. The creation function compares the restaurant and total stored on the order for a repeat key. These two inputs are fixed after creation in this slice. The fuller model below describes later work, including location fields, status history, and a request fingerprint if the creation payload needs one. [Current implementation](../api/orders.py)
 
+The second migration adds payment events and `paid_at`. The order functions record an already verified event and allow the owning restaurant to accept a paid `PLACED` order. The webhook's signature and freshness checks will run before calling the recording function. [Payment and acceptance tests](../api/test_orders.py)
+
 ## Data model
 
 Use one Django app and PostgreSQL for persisted orders. Keep the HTTP views together and move only the database operations that need transactions into service functions. Start with the custom user model in the first migration so role and ownership references have a stable target. Give API-facing resources UUIDs and serialize them as strings. [Django custom user models](https://docs.djangoproject.com/en/5.2/topics/auth/customizing/#substituting-a-custom-user-model)
