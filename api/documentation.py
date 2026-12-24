@@ -138,7 +138,7 @@ PATHS = {
         "Accept a dispatch offer", obj({"offer_id": ID, "order_id": ID, "rider_id": ID, "status": STRING}),
         roles=("rider",), params=(RESOURCE_ID, OFFER_ID),
         body={"type": "object"}, optional_body=True,
-        description="Future acceptance checks deadline, assignment and rider capacity atomically.",
+        description="Checks deadline, assignment and rider capacity in one transaction.",
     )},
     "/api/orders/{id}/track": {"get": operation(
         "Subscribe to order tracking (SSE)", STRING, roles=("customer",),

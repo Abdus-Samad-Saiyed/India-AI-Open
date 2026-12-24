@@ -119,4 +119,32 @@ class DispatchJob(models.Model):
     order = models.OneToOneField(
         Order, on_delete=models.CASCADE, primary_key=True, related_name="dispatch_job",
     )
-    run_after = models.DateTimeField(default=timezone.now)
+    run_after = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class Offer(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING"
+        ACCEPTED = "ACCEPTED"
+        EXPIRED = "EXPIRED"
+        CANCELLED = "CANCELLED"
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name="offers")
+    rider = models.ForeignKey(Rider, on_delete=models.PROTECT, related_name="offers")
+    status = models.CharField(max_length=9, choices=Status.choices, default=Status.PENDING)
+    offered_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    released_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["order"], condition=models.Q(status__in=["PENDING", "ACCEPTED"]),
+                name="one_live_offer_per_order",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["rider", "status", "expires_at"], name="rider_offer_lookup"),
+        ]

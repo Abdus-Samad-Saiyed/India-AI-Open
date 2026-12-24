@@ -1,8 +1,9 @@
 from decimal import Decimal
 
 from django.db import transaction
+from django.utils import timezone
 
-from .models import MAX_ORDER_TOTAL, DispatchJob, Order, OrderStatus, PaymentEvent, User
+from .models import MAX_ORDER_TOTAL, DispatchJob, Offer, Order, OrderStatus, PaymentEvent, Rider, User
 
 
 class IdempotencyConflict(ValueError):
@@ -107,4 +108,35 @@ def cancel_order(*, order_id, user):
         order.status = OrderStatus.CANCELLED
         order.save(update_fields=["status"])
         DispatchJob.objects.filter(order=order).delete()
+        order.offers.filter(status=Offer.Status.PENDING).update(status=Offer.Status.CANCELLED)
+        assignment = order.offers.filter(status=Offer.Status.ACCEPTED, released_at__isnull=True).first()
+        if assignment:
+            Rider.objects.select_for_update().get(pk=assignment.rider_id)
+            assignment.released_at = timezone.now()
+            assignment.save(update_fields=["released_at"])
+    return order
+
+
+def advance_delivery(*, order_id, user, status):
+    previous = {
+        OrderStatus.PICKED_UP: OrderStatus.READY,
+        OrderStatus.DELIVERED: OrderStatus.PICKED_UP,
+    }
+    if status not in previous:
+        raise ValueError("That status change is unavailable.")
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=order_id)
+        assignment = order.offers.filter(
+            rider__owner=user, status=Offer.Status.ACCEPTED, released_at__isnull=True,
+        ).first()
+        if user.role != User.Role.RIDER or assignment is None:
+            raise PermissionError("Only the assigned rider can do that.")
+        if order.status != previous[status]:
+            raise ValueError("That delivery transition is not allowed.")
+        if status == OrderStatus.DELIVERED:
+            Rider.objects.select_for_update().get(pk=assignment.rider_id)
+            assignment.released_at = timezone.now()
+            assignment.save(update_fields=["released_at"])
+        order.status = status
+        order.save(update_fields=["status"])
     return order

@@ -25,21 +25,6 @@ class ContractTests(SimpleTestCase):
     def test_health(self):
         self.assert_stub(self.client.get("/api/health"))
 
-    def test_offers(self):
-        response = self.client.get("/api/riders/rider-1/offers")
-        self.assert_stub(response)
-        self.assertEqual(set(response.json()), {"offers"})
-        self.assertEqual(set(response.json()["offers"][0]), {"offer_id", "order_id"})
-
-    def test_accept_offer(self):
-        response = self.post("/api/riders/rider-1/offers/offer-1/accept")
-        self.assert_stub(response)
-        self.assertEqual(response.json()["offer_id"], "offer-1")
-
-    def test_accept_empty_body(self):
-        response = self.client.generic("POST", "/api/riders/rider-1/offers/offer-1/accept")
-        self.assert_stub(response)
-
     def test_track(self):
         response = self.client.get("/api/orders/order-1/track")
         self.assert_stub(response)

@@ -13,9 +13,9 @@ from django.db.models.functions import Now
 from django.http import JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 
-from . import orders
+from . import dispatch, orders
 from .auth import issue_token, token_user
-from .models import Order, OrderStatus, Restaurant, Rider, RiderLocation, User
+from .models import Offer, Order, OrderStatus, Restaurant, Rider, RiderLocation, User
 
 
 STUB_HEADERS = {"X-Tomato-Mode": "stub"}
@@ -137,6 +137,8 @@ def visible_order(user, order_id):
         queryset = queryset.filter(customer=user)
     elif user.role == User.Role.RESTAURANT:
         queryset = queryset.filter(restaurant__owner=user)
+    elif user.role == User.Role.RIDER:
+        queryset = queryset.filter(offers__rider__owner=user, offers__status=Offer.Status.ACCEPTED)
     elif user.role != User.Role.ADMIN:
         return None
     try:
@@ -236,6 +238,8 @@ def update_status(request, order_id):
                 order = orders.accept_order(order_id=order.pk, restaurant=order.restaurant)
             else:
                 order = orders.mark_order_ready(order_id=order.pk, restaurant=order.restaurant)
+        elif status in (OrderStatus.PICKED_UP, OrderStatus.DELIVERED):
+            order = orders.advance_delivery(order_id=order.pk, user=user, status=status)
         else:
             raise ValueError("That status change is unavailable.")
     except PermissionError as exc:
@@ -282,20 +286,34 @@ def update_location(request, rider_id):
 def list_offers(request, rider_id):
     if request.method != "GET":
         return method_not_allowed("GET")
-    return stub_response({"offers": [{"offer_id": "offer-demo", "order_id": DEMO_ORDER_ID}]})
+    rider, error = rider_for_request(request, rider_id)
+    if error:
+        return error
+    return JsonResponse({
+        "offers": [{"offer_id": offer.pk, "order_id": offer.order_id} for offer in dispatch.pending_offers(rider)],
+    })
 
 
 def accept_offer(request, rider_id, offer_id):
     if request.method != "POST":
         return method_not_allowed("POST")
+    rider, error = rider_for_request(request, rider_id)
+    if error:
+        return error
     _, error = read_json(request, optional=True)
     if error:
         return error_response(error)
-    return stub_response({
-        "offer_id": offer_id,
-        "order_id": DEMO_ORDER_ID,
-        "rider_id": rider_id,
-        "status": "ACCEPTED",
+    try:
+        offer = dispatch.accept_offer(rider=rider, offer_id=offer_id)
+    except (Offer.DoesNotExist, ValidationError):
+        return error_response("Offer not found.", code="NOT_FOUND", status=404)
+    except ValueError as exc:
+        return error_response(str(exc), code="OFFER_UNAVAILABLE", status=409)
+    return JsonResponse({
+        "offer_id": offer.pk,
+        "order_id": offer.order_id,
+        "rider_id": rider.pk,
+        "status": offer.status,
     })
 
 
