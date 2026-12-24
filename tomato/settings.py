@@ -44,6 +44,7 @@ else:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {"transaction_mode": "IMMEDIATE"},
         },
     }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

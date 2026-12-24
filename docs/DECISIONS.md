@@ -196,6 +196,19 @@ The owning restaurant can mark an accepted order ready. The function locks the o
 
 The tests cover a successful transition, a wrong-restaurant attempt, skipped acceptance, repeated requests, and rollback on a conflicting job insert. PostgreSQL passed all 40 tests. SQLite passed 39 and skipped the PostgreSQL concurrency test. An existing accepted order survived the migration and produced one job when marked ready. [Transition function](../api/orders.py) · [Tests](../api/test_orders.py)
 
+## DEC-018 — Finish the evaluator flows
+
+**24 December 2026.** Abdus asked Codex to finish the mandatory features in small, tested local commits and add a simple frontend. He kept publishing and scheduling for review. Codex implemented the following choices.
+
+- Use PyJWT and Django accounts, with authorization based on the current account role and the resource owner. The evaluation hook creates real accounts and starts riders at the supplied coordinates.
+- Accept the order total as the agreed simulation price and verify the provider signature against the raw body before recording payments. Reject duplicate event IDs and signatures outside a five-minute window.
+- Keep dispatch in PostgreSQL and a separate management command. Query fresh rider locations by latitude and timestamp, then measure exact candidate distance. Use 5 km, 5-second retries, and the brief's 30-second offer window and 60-second offline cutoff. PostgreSQL row locks and uniqueness protect capacity and assignment. A separate broker or location service would add another system to run for this submission.
+- Stream committed snapshots and a simple distance-based ETA. Use a single HTML testing page with browser JavaScript. Keep support answers in Python so model-produced text cannot invent order states. With an OpenAI key the model chooses the tool, and the local fallback selects from the same tools.
+
+The PostgreSQL suite passed all 42 tests, including simultaneous rider acceptance. A local HTTP run with a separate worker completed 300 deliveries for 100 riders in 49.83 seconds with zero double assignments. A Chrome run exercised actor setup, payment, pickup, changing location, delivery, and support. The model tool-call exchange was tested with a mocked upstream response. [Requirement checks](REQUIREMENTS.md)
+
+The first PostgreSQL run of the new streaming test exposed a test cleanup problem. Closing the response directly bypassed Django's test-client cleanup path. The test now consumes the terminal event and lets that path finish the stream. A successful rerun covered the complete PostgreSQL suite.
+
 ---
 
 # Instructions for maintaining this log

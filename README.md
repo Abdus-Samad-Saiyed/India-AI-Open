@@ -1,56 +1,68 @@
 # Tomato
 
-Tomato is the food-delivery backend for the India AI Open Round 2 challenge. This iteration wires all ten required API endpoints through plain Django. Routes return deterministic fixtures, validate basic input, and include `X-Tomato-Mode: stub`.
+Tomato is a food-delivery backend for the India AI Open Round 2 challenge. The Django app serves the API and a small test page. A separate process handles dispatch.
 
 ## Run on Windows
 
-Use Python 3.14 with Django 5.2. [Django's Python compatibility table](https://docs.djangoproject.com/en/5.2/faq/install/#what-python-version-can-i-use-with-django)
+Use Python 3.14. SQLite is the default for a single local demo. Use PostgreSQL for concurrent dispatch and load checks.
 
 ```powershell
 py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe manage.py check
 .\.venv\Scripts\python.exe manage.py migrate
 .\.venv\Scripts\python.exe manage.py test
-.\.venv\Scripts\python.exe manage.py runserver
+.\.venv\Scripts\python.exe -m uvicorn tomato.asgi:application
 ```
 
-After starting the server, open [OpenAPI JSON](http://127.0.0.1:8000/docs) or call the routes from a second terminal.
+Start the worker in a second terminal with the same database environment.
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8000/api/orders -Method Post `
-  -Headers @{'Idempotency-Key' = 'demo-1'} -ContentType 'application/json' `
-  -Body '{"total":250}'
-
-curl.exe -N http://127.0.0.1:8000/api/orders/order-demo/track
+.\.venv\Scripts\python.exe manage.py run_dispatch
 ```
 
-Set `$env:EVAL_ENABLED = 'true'` in the server terminal before starting it to enable actor fixtures. See [environment variables](.env.example) for the available settings. Django reads them from the process environment.
+Open the [test page](http://127.0.0.1:8000/) or [OpenAPI JSON](http://127.0.0.1:8000/docs). The examples below assume the API is running on port 8000.
 
-## API
+## Try a delivery
 
-| Method | Path |
-|---|---|
-| POST | `/api/orders` |
-| GET | `/api/orders/:id` |
-| POST | `/api/orders/:id/status` |
-| GET | `/api/orders/:id/track` |
-| POST | `/api/riders/:id/location` |
-| GET | `/api/riders/:id/offers` |
-| POST | `/api/riders/:id/offers/:offerId/accept` |
-| POST | `/api/eval/actors` |
-| POST | `/api/payments/webhook` |
-| POST | `/api/support/ask` |
-| GET | `/docs` |
+Set these in the API terminal before starting the server. Use your own local test secret.
 
-The stub views live in [api/views.py](api/views.py), and the routes are in [tomato/urls.py](tomato/urls.py). Tracking sends one sample SSE event and closes. The HTTP routes still serve fixtures.
+```powershell
+$env:EVAL_ENABLED = 'true'
+$env:PAYMENT_WEBHOOK_SECRET = 'your-local-test-secret'
+```
 
-## Order creation
+The app reads the process environment. [.env.example](.env.example) lists the available settings.
 
-The first migration creates tables for users, restaurants, and orders. [api/orders.py](api/orders.py) creates a `PLACED` order for a customer and returns the same order when the customer retries with the same key and order details. The tests call this function directly.
+1. Click **Create test actors** and **Place order**.
+2. Enter the local webhook secret and click **Sign and send payment**.
+3. Click **Accept order**, then **Mark ready**.
+4. Send the rider's location and refresh offers while the worker is running. Accept the offer, then start tracking as the customer.
+5. Mark the order picked up. Edit the rider coordinates and send a location update to see the ETA change. Mark the order delivered and ask support about it.
 
-The same file records a payment event after verification and lets the order's restaurant accept a paid `PLACED` order. Marking an accepted order ready saves a due dispatch job in the same transaction. These functions currently run through the tests. The webhook and status routes still return fixtures, and the dispatch worker is pending.
+The test page can also sign in to a provisioned Django account. Bearer tokens and the mock payment secret stay in the page. Use localhost or HTTPS for browser payment signing.
 
-Local development uses SQLite by default. To run on PostgreSQL, set the `POSTGRES_*` values from [.env.example](.env.example) for a database and role you created, then run `migrate` and `test` again. The test role needs permission to create Django's separate test database. The concurrent retry test runs on PostgreSQL.
+For an ops account, create a Django user and set its API role to `ADMIN` in the Django shell. The evaluator hook creates customer, restaurant, and rider accounts.
 
-[API conventions](docs/CONTRACT.md) · [Proposed order model](docs/ORDER_DESIGN.md) · [Requirements checklist](docs/REQUIREMENTS.md) · [Engineering decisions](docs/DECISIONS.md)
+## Deploy
+
+Use a PostgreSQL database and one shared set of database environment variables for both processes. Set a long private `DJANGO_SECRET_KEY`, the public hostname in `DJANGO_ALLOWED_HOSTS`, and the organizer-provided `PAYMENT_WEBHOOK_SECRET` in the deployment environment. Enable the evaluator hook for the evaluation run. Use HTTPS and keep debug off on the public deployment.
+
+Run `python manage.py migrate` once for the release. Run the web process and worker from the same checkout:
+
+```text
+python -m uvicorn tomato.asgi:application --host 0.0.0.0 --port 8000
+python manage.py run_dispatch
+```
+
+The proxy should stream responses without buffering. With the production variables configured, check `/api/health`, `/docs`, and the test page from a fresh browser session.
+
+Set `OPENAI_API_KEY` to let the configured OpenAI model choose the support tool. Without the key, wording in the question selects the same database-backed tools locally. Answers in both modes are formatted by the app from saved order data. [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
+
+## Where to look
+
+- [API views](api/views.py) contain the HTTP handlers.
+- [Models](api/models.py) and [orders](api/orders.py) contain the data and order rules.
+- [Dispatch](api/dispatch.py) chooses riders and accepts offers. The [management command](api/management/commands/run_dispatch.py) runs it outside HTTP.
+- [Tracking](api/tracking.py), [support](api/support.py), and the [test page](api/templates/workbench.html) contain their respective user flows.
+
+[API contract](docs/CONTRACT.md) · [Order design](docs/ORDER_DESIGN.md) · [Requirements checklist](docs/REQUIREMENTS.md) · [Decision log](docs/DECISIONS.md)
