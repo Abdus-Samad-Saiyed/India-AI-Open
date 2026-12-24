@@ -4,6 +4,7 @@ from math import ceil
 from time import sleep
 
 from asgiref.sync import sync_to_async
+from django.db import close_old_connections, connection
 from django.utils import timezone
 
 from .dispatch import OFFLINE_AFTER, distance_km
@@ -49,6 +50,8 @@ def tracking_ticks(order_id, customer_id):
         if order is None:
             return
         snapshot = tracking_snapshot(order)
+        if not connection.in_atomic_block:
+            close_old_connections()
         event = ""
         if snapshot != previous:
             event = f"event: tracking\ndata: {json.dumps(snapshot)}\n\n"

@@ -115,7 +115,9 @@ class DispatchTests(TestCase):
             self.assertEqual(second["rider_location"]["lat"], 28.6)
             self.assertLess(second["eta_seconds"], first["eta_seconds"])
         finally:
-            response.close()
+            order.status = OrderStatus.DELIVERED
+            order.save(update_fields=["status"])
+            list(stream)
 
 
 @skipUnless(connection.vendor == "postgresql", "Test concurrent offer acceptance on PostgreSQL.")
