@@ -25,18 +25,6 @@ class ContractTests(SimpleTestCase):
     def test_health(self):
         self.assert_stub(self.client.get("/api/health"))
 
-    def test_track(self):
-        response = self.client.get("/api/orders/order-1/track")
-        self.assert_stub(response)
-        self.assertTrue(response.streaming)
-        self.assertTrue(response["Content-Type"].startswith("text/event-stream"))
-        event = b"".join(response.streaming_content).decode()
-        self.assertTrue(event.startswith("event: tracking\ndata: "))
-        self.assertTrue(event.endswith("\n\n"))
-        payload = json.loads(event.splitlines()[1][6:])
-        self.assertEqual(payload["id"], "order-1")
-        self.assertIn("eta_seconds", payload)
-
     def test_support_refuses_to_invent_data(self):
         response = self.post("/api/support/ask",
                              {"order_id": "order-1", "question": "Where is my order?"})

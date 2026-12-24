@@ -84,8 +84,8 @@ SCHEMAS = {
                        ("restaurant_id", "total")),
     "TrackingEvent": obj({
         "id": ID, "status": STATUS, "total": MONEY,
-        "rider_location": ref("Location"),
-        "eta_seconds": {"type": "integer", "minimum": 0},
+        "rider_location": obj({"lat": NUMBER, "lng": NUMBER}) | {"nullable": True},
+        "eta_seconds": {"type": "integer", "minimum": 0, "nullable": True},
     }, ("id", "status", "total", "rider_location", "eta_seconds")),
     "PaymentEvent": obj({
         "id": ID,
@@ -143,8 +143,7 @@ PATHS = {
     "/api/orders/{id}/track": {"get": operation(
         "Subscribe to order tracking (SSE)", STRING, roles=("customer",),
         params=(RESOURCE_ID,), media_type="text/event-stream",
-        description="The stub emits one tracking event and closes the stream. "
-        "Its data field contains JSON matching TrackingEvent.",
+        description="Streams status, fresh rider location, and the current ETA to the owning customer.",
     )},
     "/api/payments/webhook": {"post": operation(
         "Receive payment webhook", obj({"id": ID, "processed": BOOL, "message": STRING}),

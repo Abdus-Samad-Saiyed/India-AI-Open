@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+import json
 from threading import Barrier
 from unittest import skipUnless
+from unittest.mock import patch
 
 from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase
@@ -90,6 +92,30 @@ class DispatchTests(TestCase):
         run_dispatch_batch()
         self.assertEqual(first.offers.get().rider_id, self.near.pk)
         self.assertEqual(second.offers.get().rider_id, self.far.pk)
+
+    @patch("api.tracking.sleep")
+    def test_tracking_updates_eta_and_is_private(self, unused_sleep):
+        order = ready_order(self.buyer, self.restaurant, "tracking")
+        order.delivery_lat, order.delivery_lng = 28.63, 77.2
+        order.save(update_fields=["delivery_lat", "delivery_lng"])
+        run_dispatch_batch()
+        accept_offer(rider=self.near, offer_id=order.offers.get().pk)
+        other = User.objects.create_user(username="other-customer")
+        route = f"/api/orders/{order.pk}/track"
+        denied = self.client.get(route, headers={"Authorization": f"Bearer {issue_token(other)}"})
+        self.assertEqual(denied.status_code, 404)
+        response = self.client.get(route, headers={"Authorization": f"Bearer {issue_token(self.buyer)}"})
+        self.assertEqual(response["Content-Type"], "text/event-stream")
+        stream = iter(response.streaming_content)
+        try:
+            first = json.loads(next(stream).splitlines()[1][6:])
+            self.assertEqual(first["rider_location"]["lat"], 28.601)
+            RiderLocation.objects.filter(rider=self.near).update(lat=28.6)
+            second = json.loads(next(stream).splitlines()[1][6:])
+            self.assertEqual(second["rider_location"]["lat"], 28.6)
+            self.assertLess(second["eta_seconds"], first["eta_seconds"])
+        finally:
+            response.close()
 
 
 @skipUnless(connection.vendor == "postgresql", "Test concurrent offer acceptance on PostgreSQL.")

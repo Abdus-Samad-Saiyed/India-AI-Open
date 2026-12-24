@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth import authenticate
+from django.core.handlers.asgi import ASGIRequest
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.functions import Now
@@ -16,12 +17,11 @@ from django.utils import timezone
 from . import dispatch, orders
 from .auth import issue_token, token_user
 from .models import Offer, Order, OrderStatus, Restaurant, Rider, RiderLocation, User
+from .tracking import async_tracking_stream, tracking_stream
 
 
 STUB_HEADERS = {"X-Tomato-Mode": "stub"}
 ORDER_STATUSES = OrderStatus.values
-DEMO_TOTAL = 250
-DEMO_ORDER_ID = "order-demo"
 
 
 def stub_response(data, status=200, headers=None):
@@ -118,10 +118,6 @@ def location_error(data):
         if not number_in_range(data.get(name), -limit, limit):
             return f"{name} must be a number between {-limit} and {limit}."
     return None
-
-
-def order_fixture(order_id, status="PLACED", total=DEMO_TOTAL):
-    return {"id": order_id, "status": status, "total": total}
 
 
 def order_json(order):
@@ -252,14 +248,16 @@ def update_status(request, order_id):
 def track_order(request, order_id):
     if request.method != "GET":
         return method_not_allowed("GET")
-    event = order_fixture(order_id, status="READY")
-    event["rider_location"] = {"lat": 28.6139, "lng": 77.2090}
-    event["eta_seconds"] = 600
-    body = f"event: tracking\ndata: {json.dumps(event)}\n\n"
+    user, error = api_user(request, User.Role.CUSTOMER)
+    if error:
+        return error
+    order = visible_order(user, order_id)
+    if order is None:
+        return error_response("Order not found.", code="NOT_FOUND", status=404)
+    stream = async_tracking_stream if isinstance(request, ASGIRequest) else tracking_stream
     return StreamingHttpResponse(
-        (body,),
-        content_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", **STUB_HEADERS},
+        stream(order.pk, user.pk), content_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 
