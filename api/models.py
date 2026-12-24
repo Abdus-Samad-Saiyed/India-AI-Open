@@ -4,6 +4,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+from django.utils import timezone
 
 
 MAX_ORDER_TOTAL = Decimal("1000000000000")
@@ -85,3 +86,10 @@ class PaymentEvent(models.Model):
     order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name="payment_events")
     amount = models.DecimalField(max_digits=15, decimal_places=2)
     received_at = models.DateTimeField(auto_now_add=True)
+
+
+class DispatchJob(models.Model):
+    order = models.OneToOneField(
+        Order, on_delete=models.CASCADE, primary_key=True, related_name="dispatch_job",
+    )
+    run_after = models.DateTimeField(default=timezone.now)

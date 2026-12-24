@@ -188,6 +188,14 @@ Both functions lock the order row in PostgreSQL before making changes. Payment r
 
 The new migration preserved an existing `PLACED` order in PostgreSQL. All 35 tests passed there. SQLite passed 34 with the PostgreSQL concurrency test skipped. The 63 sampled HTTP responses matched the previous skeleton. [Order functions](../api/orders.py) · [Tests](../api/test_orders.py)
 
+## DEC-017 — Save dispatch work when an order is ready
+
+**24 December 2026.** Abdus asked for the `ACCEPTED → READY` transition and a dispatch job saved in the same transaction. Codex added the job model and the order function. The views still return fixtures.
+
+The owning restaurant can mark an accepted order ready. The function locks the order and writes both the status and the job before committing. The order ID is the job's primary key, and `run_after` makes the new job due immediately. Storing the job here avoids a gap between the order becoming ready and work being recorded for the future worker.
+
+The tests cover a successful transition, a wrong-restaurant attempt, skipped acceptance, repeated requests, and rollback on a conflicting job insert. PostgreSQL passed all 40 tests. SQLite passed 39 and skipped the PostgreSQL concurrency test. An existing accepted order survived the migration and produced one job when marked ready. [Transition function](../api/orders.py) · [Tests](../api/test_orders.py)
+
 ---
 
 # Instructions for maintaining this log

@@ -6,6 +6,8 @@ The first migration implements only `User`, `Restaurant`, and `Order`. The creat
 
 The second migration adds payment events and `paid_at`. The order functions record an already verified event and allow the owning restaurant to accept a paid `PLACED` order. The webhook's signature and freshness checks will run before calling the recording function. [Payment and acceptance tests](../api/test_orders.py)
 
+The third migration adds the dispatch job, keyed by its order. Marking an accepted order ready saves one immediately due job. Worker polling, job completion, and status history are still planned. [Ready transition](../api/orders.py)
+
 ## Data model
 
 Use one Django app and PostgreSQL for persisted orders. Keep the HTTP views together and move only the database operations that need transactions into service functions. Start with the custom user model in the first migration so role and ownership references have a stable target. Give API-facing resources UUIDs and serialize them as strings. [Django custom user models](https://docs.djangoproject.com/en/5.2/topics/auth/customizing/#substituting-a-custom-user-model)
@@ -46,7 +48,7 @@ The main path and payment gate come from the brief. Role permissions, cancellati
 | --- | --- | --- |
 | Create → `PLACED` | Customer | Validate the request, save the order and initial history entry, and scope the idempotency key to the caller. |
 | `PLACED` → `ACCEPTED` | Owning restaurant | Require a verified, matching payment recorded in `paid_at`. |
-| `ACCEPTED` → `READY` | Owning restaurant | Insert the due dispatch job in the same transaction as the status change and history entry. |
+| `ACCEPTED` → `READY` | Owning restaurant | Save the new status and insert the due dispatch job in one transaction. |
 | `READY` → `PICKED_UP` | Assigned rider | Require the caller's active assignment. |
 | `PICKED_UP` → `DELIVERED` | Assigned rider | Release the active assignment in the same transaction. Keep the row for history. |
 | `PLACED` → `CANCELLED` | Owning customer, owning restaurant, or admin | Close the order. Keep any recorded payment available for reconciliation. |

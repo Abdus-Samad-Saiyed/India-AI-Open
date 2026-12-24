@@ -5,9 +5,10 @@ from unittest import skipUnless
 
 from django.db import IntegrityError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 
-from .models import Order, OrderStatus, PaymentEvent, Restaurant, User
-from .orders import IdempotencyConflict, accept_order, create_order, record_payment
+from .models import DispatchJob, Order, OrderStatus, PaymentEvent, Restaurant, User
+from .orders import IdempotencyConflict, accept_order, create_order, mark_order_ready, record_payment
 
 
 class CreateOrderTests(TestCase):
@@ -213,6 +214,66 @@ class PaymentAcceptanceTests(TestCase):
     def test_database_rejects_accepting_an_unpaid_order(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Order.objects.filter(pk=self.order.pk).update(status=OrderStatus.ACCEPTED)
+
+
+class ReadyOrderTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.customer = User.objects.create_user(username="buyer")
+        owner = User.objects.create_user(username="kitchen", role=User.Role.RESTAURANT)
+        cls.restaurant = Restaurant.objects.create(owner=owner)
+        order, _ = create_order(
+            customer=cls.customer, restaurant=cls.restaurant,
+            total=Decimal("250.00"), idempotency_key="lunch",
+        )
+        record_payment(order_id=order.pk, event_id="evt-lunch", amount=Decimal("250.00"))
+        cls.order = accept_order(order_id=order.pk, restaurant=cls.restaurant)
+
+    def test_marking_accepted_order_ready_creates_due_job(self):
+        mark_order_ready(order_id=self.order.pk, restaurant=self.restaurant)
+
+        self.order.refresh_from_db()
+        job = DispatchJob.objects.get(order=self.order)
+        self.assertEqual(self.order.status, OrderStatus.READY)
+        self.assertLessEqual(job.run_after, timezone.now())
+
+    def test_wrong_restaurant_cannot_mark_order_ready(self):
+        other_owner = User.objects.create_user(username="other-kitchen", role=User.Role.RESTAURANT)
+        other_restaurant = Restaurant.objects.create(owner=other_owner)
+
+        with self.assertRaises(PermissionError):
+            mark_order_ready(order_id=self.order.pk, restaurant=other_restaurant)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, OrderStatus.ACCEPTED)
+        self.assertFalse(DispatchJob.objects.exists())
+
+    def test_placed_order_cannot_skip_acceptance(self):
+        placed, _ = create_order(
+            customer=self.customer, restaurant=self.restaurant,
+            total=Decimal("200.00"), idempotency_key="dinner",
+        )
+
+        with self.assertRaisesMessage(ValueError, "Only accepted orders can be marked ready."):
+            mark_order_ready(order_id=placed.pk, restaurant=self.restaurant)
+        placed.refresh_from_db()
+        self.assertEqual(placed.status, OrderStatus.PLACED)
+        self.assertFalse(DispatchJob.objects.exists())
+
+    def test_repeated_ready_request_does_not_create_another_job(self):
+        mark_order_ready(order_id=self.order.pk, restaurant=self.restaurant)
+
+        with self.assertRaisesMessage(ValueError, "Only accepted orders can be marked ready."):
+            mark_order_ready(order_id=self.order.pk, restaurant=self.restaurant)
+        self.assertEqual(DispatchJob.objects.count(), 1)
+
+    def test_job_insert_failure_rolls_back_ready_status(self):
+        DispatchJob.objects.create(order=self.order)
+
+        with self.assertRaises(IntegrityError):
+            mark_order_ready(order_id=self.order.pk, restaurant=self.restaurant)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, OrderStatus.ACCEPTED)
+        self.assertEqual(DispatchJob.objects.count(), 1)
 
 
 @skipUnless(connection.vendor == "postgresql", "Run concurrent order creation on PostgreSQL.")

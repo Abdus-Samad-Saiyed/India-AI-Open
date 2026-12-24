@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from .models import MAX_ORDER_TOTAL, Order, OrderStatus, PaymentEvent, User
+from .models import MAX_ORDER_TOTAL, DispatchJob, Order, OrderStatus, PaymentEvent, User
 
 
 class IdempotencyConflict(ValueError):
@@ -68,5 +68,20 @@ def accept_order(*, order_id, restaurant):
 
         order.status = OrderStatus.ACCEPTED
         order.save(update_fields=["status"])
+
+    return order
+
+
+def mark_order_ready(*, order_id, restaurant):
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=order_id)
+        if order.restaurant_id != restaurant.pk:
+            raise PermissionError("Only the order's restaurant can mark it ready.")
+        if order.status != OrderStatus.ACCEPTED:
+            raise ValueError("Only accepted orders can be marked ready.")
+
+        order.status = OrderStatus.READY
+        order.save(update_fields=["status"])
+        DispatchJob.objects.create(order=order)
 
     return order
