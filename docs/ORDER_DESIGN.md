@@ -2,6 +2,8 @@
 
 Proposed for review on 23 December 2026. The current API still serves fixtures. The evaluator's routes and specified payloads remain the boundary for the implementation. [API contract](CONTRACT.md)
 
+The first migration implements only `User`, `Restaurant`, and `Order`. The creation function compares the restaurant and total stored on the order for a repeat key. These two inputs are fixed after creation in this slice. The fuller model below describes later work, including location fields, status history, and a request fingerprint if the creation payload needs one. [Current implementation](../api/orders.py)
+
 ## Data model
 
 Use one Django app and PostgreSQL for persisted orders. Keep the HTTP views together and move only the database operations that need transactions into service functions. Start with the custom user model in the first migration so role and ownership references have a stable target. Give API-facing resources UUIDs and serialize them as strings. [Django custom user models](https://docs.djangoproject.com/en/5.2/topics/auth/customizing/#substituting-a-custom-user-model)
@@ -53,7 +55,7 @@ The main path and payment gate come from the brief. Role permissions, cancellati
 
 ### Order creation and payment
 
-- A create with a new key returns 201. A replay for the same customer and normalized create payload returns 200 with the current order. Reuse of the key with a different payload returns 409. The database uniqueness constraint selects one winner under concurrent inserts. After a uniqueness conflict, read the winning row in a fresh transaction and compare fingerprints before responding.
+- Once the route uses persisted orders, a create with a new key returns 201. A replay for the same customer and normalized create payload returns 200 with the current order. Reuse of the key with a different payload returns 409. The database uniqueness constraint selects one winner under concurrent inserts. The creation function compares the request's order details with the winning row.
 - A verified success event with a matching amount records the first payment timestamp and leaves the order status as it was. A repeat provider event is handled idempotently after verification. A distinct event for an already paid order is recorded for reconciliation without changing the first timestamp. For a valid payment arriving after cancellation, record the event and the payment timestamp if absent. The order stays cancelled. Refund processing is outside this model.
 - Store and compare money as fixed-precision decimals. The transport continues to expose numeric `total` and `data.amount`. Confirm the evaluator's units and rounding, and choose the authoritative source of totals before wiring payments or persisted order creation to the public endpoints.
 
@@ -70,7 +72,7 @@ PostgreSQL row locks serialize conflicting updates, and the offer's conditional 
 
 ## Implementation and verification
 
-1. Add the user, actor profiles, order and history models, and run migrations against PostgreSQL. Exercise creation, ownership, and transition services before exposing them through the current routes.
+1. Add the custom user, restaurant, and order models. Verify creation and idempotency with SQLite for local development and PostgreSQL for concurrent retries. Add history and exercise ownership and transitions before exposing persisted orders through the current routes.
 2. Add payment events and the payment guard. Test matching amounts, duplicate events, and payment racing restaurant acceptance or cancellation.
 3. Add latest locations, dispatch jobs, and offers. Start with one indexed latest-location row per rider. Measure write and nearest-rider query performance before choosing a geospatial index or a separate location store.
 4. Use PostgreSQL `TransactionTestCase` tests with separate connections for concurrent creates, two consumers of one offer, two orders competing for one capacity slot, and acceptance racing expiry or cancellation. Verify dispatch jobs roll back with failed `READY` transitions and survive a worker restart. Verify terminal releases and the exact 30- and 60-second boundaries. [Django row-lock testing](https://docs.djangoproject.com/en/5.2/ref/models/querysets/#select-for-update)

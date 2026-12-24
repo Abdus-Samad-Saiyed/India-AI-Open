@@ -10,6 +10,7 @@ Use Python 3.14 with Django 5.2. [Django's Python compatibility table](https://d
 py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe manage.py check
+.\.venv\Scripts\python.exe manage.py migrate
 .\.venv\Scripts\python.exe manage.py test
 .\.venv\Scripts\python.exe manage.py runserver
 ```
@@ -42,6 +43,12 @@ Set `$env:EVAL_ENABLED = 'true'` in the server terminal before starting it to en
 | POST | `/api/support/ask` |
 | GET | `/docs` |
 
-The stub views live in [api/views.py](api/views.py), and the routes are in [tomato/urls.py](tomato/urls.py). Tracking sends one sample SSE event and closes. The app is stateless and needs no database or external services. Authentication, persistence, dispatch, payment verification, live ETA, and AI support are pending.
+The stub views live in [api/views.py](api/views.py), and the routes are in [tomato/urls.py](tomato/urls.py). Tracking sends one sample SSE event and closes. The HTTP routes still serve fixtures.
+
+## Order creation
+
+The first migration creates tables for users, restaurants, and orders. [api/orders.py](api/orders.py) creates a `PLACED` order for a customer and returns the same order when the customer retries with the same key and order details. The tests call this function directly.
+
+Local development uses SQLite by default. To run on PostgreSQL, set the `POSTGRES_*` values from [.env.example](.env.example) for a database and role you created, then run `migrate` and `test` again. The test role needs permission to create Django's separate test database. The concurrent retry test runs on PostgreSQL.
 
 [API conventions](docs/CONTRACT.md) · [Proposed order model](docs/ORDER_DESIGN.md) · [Requirements checklist](docs/REQUIREMENTS.md) · [Engineering decisions](docs/DECISIONS.md)

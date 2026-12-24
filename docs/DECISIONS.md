@@ -166,6 +166,18 @@ All 18 contract tests passed. A comparison of 16 responses before and after the 
 
 The 18 contract tests passed, and 63 sampled requests produced the same status, headers, and body before and after the change.
 
+## DEC-015 — Persist the first order
+
+**24 December 2026.** Abdus asked for the initial Django models, migrations, and idempotency tests while keeping the HTTP endpoints as dummies. Codex proposed and implemented the first slice.
+
+Use a custom Django user in the first migration, a restaurant owned by one account, and an order linked to its customer and restaurant. Store the total as an exact decimal. The creation function receives the amount directly for now. Menu and pricing rules are still open.
+
+Use a database uniqueness constraint on the customer and idempotency key with Django's `get_or_create()`. An order already records the restaurant and total, so a repeat can compare those two values directly. A separate idempotency table or fingerprint would duplicate those fields in this slice. The unique key survives process restarts and lets customers use the same key independently. [Django get_or_create](https://docs.djangoproject.com/en/5.2/ref/models/querysets/#get-or-create)
+
+SQLite is the default for local setup. PostgreSQL is the target for concurrent writes. The migration applied on both. SQLite passed 25 tests with the PostgreSQL concurrency test skipped. PostgreSQL 18.6 passed all 26 tests, including the concurrent retry. The contract checks found the same status, headers, and body for 63 sampled HTTP requests.
+
+See the [models](../api/models.py), [creation function](../api/orders.py), and [tests](../api/test_orders.py).
+
 ---
 
 # Instructions for maintaining this log

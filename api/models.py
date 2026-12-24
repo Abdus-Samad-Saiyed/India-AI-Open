@@ -1,0 +1,73 @@
+from decimal import Decimal
+from uuid import uuid4
+
+from django.conf import settings
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+
+
+MAX_ORDER_TOTAL = Decimal("1000000000000")
+
+
+class User(AbstractUser):
+    class Role(models.TextChoices):
+        CUSTOMER = "CUSTOMER"
+        RESTAURANT = "RESTAURANT"
+        RIDER = "RIDER"
+        ADMIN = "ADMIN"
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    role = models.CharField(max_length=10, choices=Role.choices, default=Role.CUSTOMER)
+
+
+class Restaurant(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    owner = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="restaurant",
+        limit_choices_to={"role": User.Role.RESTAURANT},
+    )
+
+
+class OrderStatus(models.TextChoices):
+    PLACED = "PLACED"
+    ACCEPTED = "ACCEPTED"
+    READY = "READY"
+    PICKED_UP = "PICKED_UP"
+    DELIVERED = "DELIVERED"
+    CANCELLED = "CANCELLED"
+
+
+class Order(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="orders",
+        limit_choices_to={"role": User.Role.CUSTOMER},
+    )
+    restaurant = models.ForeignKey(
+        Restaurant, on_delete=models.PROTECT, related_name="orders",
+    )
+    status = models.CharField(
+        max_length=10, choices=OrderStatus.choices, default=OrderStatus.PLACED,
+    )
+    total = models.DecimalField(max_digits=15, decimal_places=2)
+    idempotency_key = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["customer", "idempotency_key"], name="unique_customer_order_key",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total__gte=0, total__lte=MAX_ORDER_TOTAL),
+                name="order_total_in_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=OrderStatus.values),
+                name="order_status_valid",
+            ),
+        ]

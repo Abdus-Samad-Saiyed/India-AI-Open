@@ -6,9 +6,11 @@ from uuid import NAMESPACE_URL, uuid5
 from django.conf import settings
 from django.http import JsonResponse, StreamingHttpResponse
 
+from .models import OrderStatus
+
 
 STUB_HEADERS = {"X-Tomato-Mode": "stub"}
-ORDER_STATUSES = ("PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED")
+ORDER_STATUSES = OrderStatus.values
 DEMO_TOTAL = 250
 DEMO_ORDER_ID = "order-demo"
 

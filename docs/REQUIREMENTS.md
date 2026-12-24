@@ -6,6 +6,7 @@ The contract smoke tests in [api/tests.py](../api/tests.py) exercise this iterat
 - [x] Preserve evaluator payloads. Verify order fields and the idempotency header, actor counts and shape, rider offers, and the payment envelope.
 - [x] Gate the evaluation actor endpoint. Verify it returns 404 by default and fixtures when enabled.
 - [x] Exercise basic validation, consistent errors, and one correctly framed sample SSE event.
+- [x] Persist new orders in a standalone creation function. Verify customer-scoped keys, matching replays, payload conflicts, and database uniqueness.
 - [ ] M1 JWT roles, ownership, and operational validation. Verify access boundaries for customers, restaurants, riders, and admins.
 - [ ] M2 Order state machine, cancellation, and idempotent creation. Verify illegal transitions and concurrent retries.
 - [ ] M3 Efficient rider-location writes, nearest queries, and offline detection after 60 seconds. Verify five-second pings and expiry.
