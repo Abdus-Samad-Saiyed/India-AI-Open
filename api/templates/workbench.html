@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tomato test page</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #faf7f4; color: #292320; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 1100px; margin: auto; padding: 28px 20px; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+    h1 { margin: 0; color: #a82925; font-size: 2rem; }
+    h2 { font-size: 1.13rem; margin: 0 0 12px; }
+    a { color: #a82925; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    section { background: #fff; border: 1px solid #e7ded7; border-radius: 12px; padding: 16px; min-width: 0; }
+    .wide { grid-column: 1 / -1; }
+    label { display: block; margin-bottom: 8px; font-size: .9rem; }
+    input, select { display: block; width: 100%; padding: 8px; border: 1px solid #bfb4ac; border-radius: 6px; font: inherit; }
+    .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    button { font: inherit; cursor: pointer; padding: 6px 11px; border: 1px solid #aa2f29; border-radius: 6px; color: #992520; background: white; margin: 3px 4px 3px 0; }
+    button.primary { color: white; background: #a82925; }
+    output { display: block; min-height: 1.5em; margin: 10px 0; color: #7d2420; }
+    pre { background: #f6efea; padding: 10px; border-radius: 7px; margin-bottom: 0; min-height: 44px; overflow: auto; max-height: 270px; }
+    p { margin: 6px 0 10px; }
+    :focus-visible { outline: 3px solid #275c9f; outline-offset: 2px; }
+    @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <header><h1>Tomato test page</h1><a href="/docs">API docs</a></header>
+  <output id="message" aria-live="polite">Sign in or create test actors to get started.</output>
+  <div class="grid">
+    <section class="wide">
+      <h2>Accounts</h2>
+      <form id="login">
+        <div class="pair">
+          <label>Username<input id="username" autocomplete="username" required></label>
+          <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+        </div>
+        <button type="submit">Sign in</button>
+        {% if eval_enabled %}<button type="button" class="primary" data-action="actors">Create test actors</button>{% endif %}
+      </form>
+      <p id="accounts">No active accounts.</p>
+    </section>
+    <section>
+      <h2>Order</h2>
+      <label>Restaurant ID<input id="restaurant"></label>
+      <label>Total<input id="total" type="number" min="0" step=".01" value="250"></label>
+      <div class="pair">
+        <label>Delivery latitude<input id="delivery-lat" type="number" step="any" value="28.626"></label>
+        <label>Delivery longitude<input id="delivery-lng" type="number" step="any" value="77.214"></label>
+      </div>
+      <button class="primary" data-action="place">Place order</button>
+      <label>Order ID<input id="order"></label>
+      <button data-action="read">Read order</button>
+      <button data-action="acceptOrder">Accept order</button>
+      <button data-action="ready">Mark ready</button>
+      <button data-action="cancel">Cancel</button>
+      <pre id="order-result" aria-live="polite"></pre>
+    </section>
+    <section>
+      <h2>Rider</h2>
+      <div class="pair">
+        <label>Latitude<input id="rider-lat" type="number" step="any" value="28.614"></label>
+        <label>Longitude<input id="rider-lng" type="number" step="any" value="77.209"></label>
+      </div>
+      <button data-action="ping">Send location</button>
+      <button data-action="offers">Refresh offers</button>
+      <label>Offer<select id="offer"><option value="">Select an offer</option></select></label>
+      <button class="primary" data-action="acceptOffer">Accept offer</button>
+      <button data-action="pickup">Picked up</button>
+      <button data-action="deliver">Delivered</button>
+      <pre id="rider-result" aria-live="polite"></pre>
+    </section>
+    <section>
+      <h2>Mock payment</h2>
+      <label>Webhook secret<input id="secret" type="password" autocomplete="off"></label>
+      <button data-action="pay">Sign and send payment</button>
+      <pre id="pay-result" aria-live="polite"></pre>
+    </section>
+    <section>
+      <h2>Track and ask</h2>
+      <button data-action="track">Start tracking</button>
+      <button data-action="stop">Stop</button>
+      <pre id="tracking" aria-live="polite"></pre>
+      <label>Question<input id="question" value="Where is my order?" maxlength="500"></label>
+      <button data-action="ask">Ask support</button>
+      <pre id="support" aria-live="polite"></pre>
+    </section>
+  </div>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const value = id => byId(id).value;
+const accounts = {};
+let tracker;
+let placeKey;
+
+function show(id, data) {
+  byId(id).textContent = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+}
+
+function account(...roles) {
+  for (const role of roles) {
+    if (accounts[role]) return accounts[role];
+  }
+  throw new Error("Sign in as " + roles.join(" or ") + " first.");
+}
+
+function remember(role, actor) {
+  accounts[role] = actor;
+  if (role === "RESTAURANT") byId("restaurant").value = actor.id;
+  show("accounts", Object.keys(accounts).join(" · "));
+}
+
+async function call(path, {method = "GET", token, body, headers = {}} = {}) {
+  const response = await fetch(path, {
+    method,
+    headers: {...headers, ...(token ? {Authorization: "Bearer " + token} : {}),
+              ...(body === undefined ? {} : {"Content-Type": "application/json"})},
+    body: body === undefined ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || "Request failed: " + response.status);
+  return data;
+}
+
+function orderPath() {
+  if (!value("order")) throw new Error("Enter an order ID first.");
+  return "/api/orders/" + encodeURIComponent(value("order"));
+}
+
+function coordinates(prefix) {
+  if (!value(prefix + "-lat") || !value(prefix + "-lng")) throw new Error("Enter both coordinates.");
+  return {lat: Number(value(prefix + "-lat")), lng: Number(value(prefix + "-lng"))};
+}
+
+async function changeStatus(status, ...roles) {
+  const result = await call(orderPath() + "/status", {
+    method: "POST", token: account(...roles).token, body: {status},
+  });
+  show("order-result", result);
+}
+
+const actions = {
+  async actors() {
+    const result = await call("/api/eval/actors", {
+      method: "POST",
+      body: {riders: 1, restaurants: 1, customers: 1, rider_capacity: 2, near: {lat: 28.614, lng: 77.209}},
+    });
+    remember("CUSTOMER", result.customers[0]);
+    remember("RESTAURANT", result.restaurants[0]);
+    remember("RIDER", result.riders[0]);
+  },
+  async place() {
+    if (!value("total")) throw new Error("Enter the order total.");
+    placeKey ||= crypto.randomUUID();
+    const result = await call("/api/orders", {
+      method: "POST", token: account("CUSTOMER").token, headers: {"Idempotency-Key": placeKey},
+      body: {restaurant_id: value("restaurant"), total: Number(value("total")), delivery_location: coordinates("delivery")},
+    });
+    byId("order").value = result.id;
+    placeKey = undefined;
+    show("order-result", result);
+  },
+  async read() {
+    show("order-result", await call(orderPath(), {
+      token: account("CUSTOMER", "RESTAURANT", "RIDER", "ADMIN").token,
+    }));
+  },
+  acceptOrder: () => changeStatus("ACCEPTED", "RESTAURANT"),
+  ready: () => changeStatus("READY", "RESTAURANT"),
+  cancel: () => changeStatus("CANCELLED", "ADMIN", "CUSTOMER", "RESTAURANT"),
+  pickup: () => changeStatus("PICKED_UP", "RIDER"),
+  deliver: () => changeStatus("DELIVERED", "RIDER"),
+  async ping() {
+    const rider = account("RIDER");
+    show("rider-result", await call("/api/riders/" + rider.id + "/location", {
+      method: "POST", token: rider.token, body: coordinates("rider"),
+    }));
+  },
+  async offers() {
+    const rider = account("RIDER");
+    const {offers} = await call("/api/riders/" + rider.id + "/offers", {token: rider.token});
+    const menu = byId("offer");
+    menu.replaceChildren(new Option(offers.length ? "Select an offer" : "No pending offers", ""));
+    for (const offer of offers) menu.add(new Option(offer.order_id, offer.offer_id));
+    if (offers.length === 1) menu.selectedIndex = 1;
+    show("rider-result", {offers});
+  },
+  async acceptOffer() {
+    const rider = account("RIDER");
+    if (!value("offer")) throw new Error("Select an offer first.");
+    const result = await call("/api/riders/" + rider.id + "/offers/" + value("offer") + "/accept", {
+      method: "POST", token: rider.token,
+    });
+    byId("order").value = result.order_id;
+    show("rider-result", result);
+  },
+  async pay() {
+    const order = await call(orderPath(), {token: account("CUSTOMER", "RESTAURANT", "ADMIN").token});
+    if (!value("secret")) throw new Error("Enter the webhook secret configured on the server.");
+    const body = JSON.stringify({
+      id: crypto.randomUUID(), type: "payment.succeeded", data: {order_id: order.id, amount: order.total},
+    });
+    const timestamp = Math.floor(Date.now() / 1000);
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", encoder.encode(value("secret")),
+      {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+    const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp + "." + body)));
+    const signature = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    show("pay-result", await call("/api/payments/webhook", {
+      method: "POST", body, headers: {"X-Signature": "t=" + timestamp + ",v1=" + signature},
+    }));
+  },
+  async track() {
+    tracker?.abort();
+    const controller = new AbortController();
+    tracker = controller;
+    const response = await fetch(orderPath() + "/track", {
+      headers: {Authorization: "Bearer " + account("CUSTOMER").token}, signal: controller.signal,
+    });
+    if (!response.ok) throw new Error((await response.json()).error.message);
+    let buffer = "";
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += chunk.value;
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+          const data = buffer.slice(0, boundary).split("\n").find(line => line.startsWith("data: "));
+          buffer = buffer.slice(boundary + 2);
+          if (data) show("tracking", JSON.parse(data.slice(6)));
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  },
+  stop() { tracker?.abort(); },
+  async ask() {
+    orderPath();
+    show("support", await call("/api/support/ask", {
+      method: "POST", token: account("CUSTOMER", "ADMIN").token,
+      body: {order_id: value("order"), question: value("question")},
+    }));
+  },
+};
+
+async function run(action) {
+  try {
+    show("message", "Working…");
+    await action();
+    show("message", "Done.");
+  } catch (error) {
+    show("message", error.name === "AbortError" ? "Tracking stopped." : error.message);
+  }
+}
+
+for (const button of document.querySelectorAll("[data-action]")) {
+  button.addEventListener("click", () => run(actions[button.dataset.action]));
+}
+byId("login").addEventListener("submit", event => {
+  event.preventDefault();
+  run(async () => {
+    const actor = await call("/api/token", {
+      method: "POST", body: {username: value("username"), password: value("password")},
+    });
+    remember(actor.role, actor);
+    byId("password").value = "";
+  });
+});
+</script>
+</body>
+</html>

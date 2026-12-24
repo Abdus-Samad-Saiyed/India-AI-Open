@@ -24,6 +24,7 @@ ROOT_URLCONF = "tomato.urls"
 INSTALLED_APPS = ["django.contrib.auth", "django.contrib.contenttypes", "api"]
 AUTH_USER_MODEL = "api.User"
 MIDDLEWARE = ["django.middleware.security.SecurityMiddleware"]
+TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}]
 APPEND_SLASH = False
 ASGI_APPLICATION = "tomato.asgi.application"
 WSGI_APPLICATION = "tomato.wsgi.application"

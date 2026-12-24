@@ -4,6 +4,7 @@ from api import views
 from api.documentation import openapi
 
 urlpatterns = [
+    path("", views.workbench, name="workbench"),
     path("api/health", views.health, name="health"),
     path("api/token", views.login, name="token"),
     path("api/orders", views.create_order, name="create-order"),

@@ -12,6 +12,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.functions import Now
 from django.http import JsonResponse, StreamingHttpResponse
+from django.shortcuts import render
 from django.utils import timezone
 
 from . import dispatch, orders
@@ -143,6 +144,12 @@ def health(request):
     if request.method != "GET":
         return method_not_allowed("GET")
     return JsonResponse({"status": "ok"})
+
+
+def workbench(request):
+    if request.method != "GET":
+        return method_not_allowed("GET")
+    return render(request, "workbench.html", {"eval_enabled": settings.EVAL_ENABLED})
 
 
 def create_order(request):

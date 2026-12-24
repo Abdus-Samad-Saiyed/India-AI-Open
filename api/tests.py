@@ -26,6 +26,14 @@ class ContractTests(SimpleTestCase):
     def test_health(self):
         self.assert_status(self.client.get("/api/health"))
 
+    def test_workbench_shows_test_provisioning_only_when_enabled(self):
+        with override_settings(EVAL_ENABLED=False):
+            response = self.client.get("/")
+        self.assertContains(response, "Tomato test page")
+        self.assertNotContains(response, "Create test actors")
+        with override_settings(EVAL_ENABLED=True):
+            self.assertContains(self.client.get("/"), "Create test actors")
+
     @override_settings(EVAL_ENABLED=False)
     def test_evaluation_disabled(self):
         self.assert_status(self.post("/api/eval/actors"), 404)
