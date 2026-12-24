@@ -1,0 +1,187 @@
+"""OpenAPI 3.0 contract, served at /docs and /openapi.json.
+
+This describes the intended API boundary, with explicit prototype limitations.
+Fields not fixed in the brief are provisional.
+"""
+from .views import ORDER_STATUSES, method_not_allowed, stub_response
+
+
+def ref(name):
+    return {"$ref": f"#/components/schemas/{name}"}
+
+
+def obj(properties, required=()):
+    schema = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+def arr(items):
+    return {"type": "array", "items": items}
+
+
+def response(schema, description="Illustrative stub response"):
+    return {"description": description, "content": {"application/json": {"schema": schema}}}
+
+
+def param(name, location="path", description=""):
+    return {
+        "name": name, "in": location, "required": True,
+        "description": description, "schema": TEXT,
+    }
+
+
+def operation(
+    summary, schema, *, roles=(), params=(), body=None, status=200,
+    optional_body=False, description="", media_type="application/json",
+):
+    result = {
+        "summary": summary,
+        "description": description,
+        "x-intended-roles": list(roles),
+        "parameters": list(params),
+        "responses": {
+            str(status): {
+                "description": "Illustrative stub response",
+                "content": {media_type: {"schema": schema}},
+            },
+            "400": response(ref("Error"), "Invalid input"),
+            "405": response(ref("Error"), "HTTP method not allowed"),
+        },
+    }
+    if body is not None:
+        result["requestBody"] = {
+            "required": not optional_body,
+            "content": {"application/json": {"schema": body}},
+        }
+    return result
+
+
+STRING = {"type": "string"}
+NUMBER = {"type": "number"}
+BOOL = {"type": "boolean"}
+STATUS = {"type": "string", "enum": list(ORDER_STATUSES)}
+ID = {"type": "string", "minLength": 1}
+TEXT = {"type": "string", "pattern": r"\S"}
+MONEY = {"type": "number", "minimum": 0, "maximum": 10**12}
+COUNT = {"type": "integer", "minimum": 0, "maximum": 10000}
+CAPACITY = {"type": "integer", "minimum": 1}
+RESOURCE_ID = param("id")
+OFFER_ID = param("offerId")
+
+SCHEMAS = {
+    "Error": obj({"error": obj({"code": STRING, "message": STRING}, ("code", "message"))}, ("error",)),
+    "Location": obj({
+        "lat": {"type": "number", "minimum": -90, "maximum": 90},
+        "lng": {"type": "number", "minimum": -180, "maximum": 180},
+    }, ("lat", "lng")),
+    "Order": obj({"id": ID, "status": STATUS, "total": MONEY}, ("id", "status", "total")),
+    "Offer": obj({"offer_id": ID, "order_id": ID}, ("offer_id", "order_id")),
+    "Actor": obj({"id": ID, "token": STRING}, ("id", "token")),
+    "RiderActor": obj({"id": ID, "token": STRING, "capacity": CAPACITY}, ("id", "token", "capacity")),
+    "CreateOrder": obj({"total": MONEY}),
+    "TrackingEvent": obj({
+        "id": ID, "status": STATUS, "total": MONEY,
+        "rider_location": ref("Location"),
+        "eta_seconds": {"type": "integer", "minimum": 0},
+    }, ("id", "status", "total", "rider_location", "eta_seconds")),
+    "PaymentEvent": obj({
+        "id": ID,
+        "type": {"type": "string", "enum": ["payment.succeeded"]},
+        "data": obj({"order_id": TEXT, "amount": MONEY}, ("order_id", "amount")),
+    }, ("id", "type", "data")),
+    "ActorRequest": obj({
+        "riders": COUNT, "restaurants": COUNT, "customers": COUNT,
+        "near": ref("Location"), "rider_capacity": CAPACITY,
+    }, ("riders", "restaurants", "customers", "near", "rider_capacity")),
+    "ActorResponse": obj({
+        "riders": arr(ref("RiderActor")),
+        "restaurants": arr(ref("Actor")),
+        "customers": arr(ref("Actor")),
+    }, ("riders", "restaurants", "customers")),
+}
+
+PATHS = {
+    "/docs": {"get": operation("Read OpenAPI documentation", {"type": "object"})},
+    "/api/health": {"get": operation("Health", obj({"status": STRING, "mode": STRING}))},
+    "/api/orders": {"post": operation(
+        "Create an order", ref("Order"), roles=("customer",),
+        params=(param("Idempotency-Key", "header", "Client-generated request key"),),
+        body=ref("CreateOrder"), status=201,
+        description="The stub accepts a JSON object with an optional illustrative total.",
+    )},
+    "/api/orders/{id}": {"get": operation(
+        "Read an order", ref("Order"),
+        roles=("customer", "restaurant", "rider", "admin"), params=(RESOURCE_ID,),
+        description="Ownership/assignment permissions to be enforced later.",
+    )},
+    "/api/orders/{id}/status": {"post": operation(
+        "Change order status", ref("Order"), roles=("restaurant", "rider", "customer", "admin"),
+        params=(RESOURCE_ID,), body=obj({"status": STATUS}, ("status",)),
+        description="Role-specific legal transitions and cancellation rules pending.",
+    )},
+    "/api/riders/{id}/location": {"post": operation(
+        "Ingest rider location", obj({"rider_id": ID, "lat": NUMBER, "lng": NUMBER, "online": BOOL}),
+        roles=("rider",), params=(RESOURCE_ID,), body=ref("Location"),
+    )},
+    "/api/riders/{id}/offers": {"get": operation(
+        "Read rider offers", obj({"offers": arr(ref("Offer"))}, ("offers",)),
+        roles=("rider",), params=(RESOURCE_ID,),
+    )},
+    "/api/riders/{id}/offers/{offerId}/accept": {"post": operation(
+        "Accept a dispatch offer", obj({"offer_id": ID, "order_id": ID, "rider_id": ID, "status": STRING}),
+        roles=("rider",), params=(RESOURCE_ID, OFFER_ID),
+        body={"type": "object"}, optional_body=True,
+        description="Future acceptance checks deadline, assignment and rider capacity atomically.",
+    )},
+    "/api/orders/{id}/track": {"get": operation(
+        "Subscribe to order tracking (SSE)", STRING, roles=("customer",),
+        params=(RESOURCE_ID,), media_type="text/event-stream",
+        description="The stub emits one tracking event and closes the stream. "
+        "Its data field contains JSON matching TrackingEvent.",
+    )},
+    "/api/payments/webhook": {"post": operation(
+        "Receive payment webhook", obj({"id": ID, "processed": BOOL, "message": STRING}),
+        params=(param("X-Signature", "header", "t=<unix seconds>,v1=<hex HMAC-SHA256>"),),
+        body=ref("PaymentEvent"),
+        description="The stub checks header presence. Signature verification, freshness and replay prevention are pending.",
+    )},
+    "/api/support/ask": {"post": operation(
+        "Ask about an order", obj({
+            "order_id": ID, "answer": STRING, "delay_reason": {"type": "string", "nullable": True},
+            "tool_calls": arr({"type": "object"}),
+        }),
+        roles=("customer",), body=obj({"order_id": TEXT, "question": TEXT}, ("order_id", "question")),
+        description="Returns a fixture explaining that real order data is unavailable.",
+    )},
+    "/api/eval/actors": {"post": operation(
+        "Create evaluation actors", ref("ActorResponse"), body=ref("ActorRequest"),
+        description="Enabled only by EVAL_ENABLED. Tokens and actor IDs are mock values.",
+    )},
+}
+
+PATHS["/api/orders"]["post"]["responses"]["201"]["headers"] = {
+    "Location": {"description": "Mock order resource path", "schema": STRING},
+}
+PATHS["/api/eval/actors"]["post"]["responses"]["404"] = response(ref("Error"), "Evaluation hook disabled")
+
+OPENAPI = {
+    "openapi": "3.0.3",
+    "info": {
+        "title": "Tomato API",
+        "version": "0.1.0",
+        "description": (
+            "Contract sketch for India AI Open Round 2. All endpoints are stubs. "
+            "JWT roles are listed as intended roles. The current stubs are stateless."
+        ),
+    },
+    "paths": PATHS,
+    "components": {"schemas": SCHEMAS},
+}
+
+
+def openapi(request):
+    if request.method != "GET":
+        return method_not_allowed("GET")
+    return stub_response(OPENAPI)
