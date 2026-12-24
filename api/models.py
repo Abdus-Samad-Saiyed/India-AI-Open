@@ -29,6 +29,31 @@ class Restaurant(models.Model):
         related_name="restaurant",
         limit_choices_to={"role": User.Role.RESTAURANT},
     )
+    lat = models.FloatField(default=0)
+    lng = models.FloatField(default=0)
+
+
+class Rider(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    owner = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="rider",
+        limit_choices_to={"role": User.Role.RIDER},
+    )
+    capacity = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(capacity__gte=1), name="rider_capacity_positive"),
+        ]
+
+
+class RiderLocation(models.Model):
+    rider = models.OneToOneField(
+        Rider, on_delete=models.CASCADE, primary_key=True, related_name="location",
+    )
+    lat = models.FloatField(db_index=True)
+    lng = models.FloatField()
+    seen_at = models.DateTimeField(default=timezone.now, db_index=True)
 
 
 class OrderStatus(models.TextChoices):

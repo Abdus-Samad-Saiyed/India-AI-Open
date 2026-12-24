@@ -105,6 +105,10 @@ SCHEMAS = {
 PATHS = {
     "/docs": {"get": operation("Read OpenAPI documentation", {"type": "object"})},
     "/api/health": {"get": operation("Health", obj({"status": STRING, "mode": STRING}))},
+    "/api/token": {"post": operation(
+        "Sign in with a Django account", obj({"id": ID, "role": STRING, "token": STRING}),
+        body=obj({"username": TEXT, "password": TEXT}, ("username", "password")),
+    )},
     "/api/orders": {"post": operation(
         "Create an order", ref("Order"), roles=("customer",),
         params=(param("Idempotency-Key", "header", "Client-generated request key"),),
@@ -157,7 +161,7 @@ PATHS = {
     )},
     "/api/eval/actors": {"post": operation(
         "Create evaluation actors", ref("ActorResponse"), body=ref("ActorRequest"),
-        description="Enabled only by EVAL_ENABLED. Tokens and actor IDs are mock values.",
+        description="Enabled only by EVAL_ENABLED. Creates accounts and returns bearer tokens.",
     )},
 }
 

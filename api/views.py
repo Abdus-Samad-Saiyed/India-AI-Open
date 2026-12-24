@@ -4,9 +4,14 @@ import json
 from uuid import NAMESPACE_URL, uuid5
 
 from django.conf import settings
+from django.contrib.auth import authenticate
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models.functions import Now
 from django.http import JsonResponse, StreamingHttpResponse
 
-from .models import OrderStatus
+from .auth import issue_token, token_user
+from .models import OrderStatus, Restaurant, Rider, RiderLocation, User
 
 
 STUB_HEADERS = {"X-Tomato-Mode": "stub"}
@@ -28,6 +33,53 @@ def method_not_allowed(method):
         f"Use {method} for this endpoint.",
         code="METHOD_NOT_ALLOWED", status=405, headers={"Allow": method},
     )
+
+
+def api_user(request, role=None):
+    user = token_user(request)
+    if user is None:
+        return None, error_response(
+            "A valid bearer token is required.", code="UNAUTHENTICATED", status=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if role is not None and user.role != role:
+        return None, error_response("This role cannot perform that action.", code="FORBIDDEN", status=403)
+    return user, None
+
+
+def rider_for_request(request, rider_id):
+    user, error = api_user(request, User.Role.RIDER)
+    if error:
+        return None, error
+    try:
+        rider = Rider.objects.filter(pk=rider_id, owner=user).first()
+    except ValidationError:
+        rider = None
+    if rider is None:
+        return None, error_response("Rider not found.", code="NOT_FOUND", status=404)
+    return rider, None
+
+
+def login(request):
+    if request.method != "POST":
+        return method_not_allowed("POST")
+    body, error = read_json(request)
+    if error:
+        return error_response(error)
+    username, password = body.get("username"), body.get("password")
+    if not has_text(username) or not has_text(password) or len(username) > 150 or len(password) > 1024:
+        return error_response("A valid username and password are required.")
+    user = authenticate(request, username=username, password=password)
+    if user is None:
+        return error_response("Invalid credentials.", code="UNAUTHENTICATED", status=401)
+    actor_id = user.pk
+    if user.role == User.Role.RESTAURANT:
+        actor_id = Restaurant.objects.filter(owner=user).values_list("pk", flat=True).first()
+    elif user.role == User.Role.RIDER:
+        actor_id = Rider.objects.filter(owner=user).values_list("pk", flat=True).first()
+    if actor_id is None:
+        return error_response("This account lacks a profile.", code="FORBIDDEN", status=403)
+    return JsonResponse({"id": actor_id, "role": user.role, "token": issue_token(user)})
 
 
 def reject_json_constant(value):
@@ -133,14 +185,20 @@ def track_order(request, order_id):
 def update_location(request, rider_id):
     if request.method != "POST":
         return method_not_allowed("POST")
+    rider, error = rider_for_request(request, rider_id)
+    if error:
+        return error
     body, error = read_json(request)
     if error:
         return error_response(error)
     error = location_error(body)
     if error:
         return error_response(error)
-    return stub_response({
-        "rider_id": rider_id, "lat": body["lat"], "lng": body["lng"], "online": True,
+    RiderLocation.objects.update_or_create(
+        rider=rider, defaults={"lat": body["lat"], "lng": body["lng"], "seen_at": Now()},
+    )
+    return JsonResponse({
+        "rider_id": rider.pk, "lat": body["lat"], "lng": body["lng"], "online": True,
     })
 
 
@@ -227,21 +285,36 @@ def create_actors(request):
             return error_response(f"{role} must be an integer between 0 and 10000.")
         counts[role] = count
     capacity = body.get("rider_capacity")
-    if type(capacity) is not int or capacity < 1:
-        return error_response("rider_capacity must be an integer >= 1.")
+    if type(capacity) is not int or not 1 <= capacity <= 2147483647:
+        return error_response("rider_capacity must be a positive 32-bit integer.")
     error = location_error(body.get("near"))
     if error:
         return error_response(error)
 
+    near = {"lat": body["near"]["lat"], "lng": body["near"]["lng"]}
     actors = {}
-    for role in roles:
-        fixtures = []
-        for number in range(1, counts[role] + 1):
-            actor_id = f"{role.removesuffix('s')}-{number}"
-            actor = {"id": actor_id, "token": f"stub-{actor_id}"}
-            if role == "riders":
-                actor["capacity"] = capacity
-            fixtures.append(actor)
-        actors[role] = fixtures
+    with transaction.atomic():
+        for group, role in zip(roles, (User.Role.RIDER, User.Role.RESTAURANT, User.Role.CUSTOMER)):
+            users = [User(role=role) for _ in range(counts[group])]
+            for user in users:
+                user.username = f"eval-{user.pk.hex}"
+                user.set_unusable_password()
+            User.objects.bulk_create(users)
+            if role == User.Role.RIDER:
+                profiles = [Rider(owner=user, capacity=capacity) for user in users]
+                Rider.objects.bulk_create(profiles)
+                RiderLocation.objects.bulk_create([RiderLocation(rider=rider, **near) for rider in profiles])
+            elif role == User.Role.RESTAURANT:
+                profiles = [Restaurant(owner=user, **near) for user in users]
+                Restaurant.objects.bulk_create(profiles)
+            else:
+                profiles = users
+            actors[group] = [
+                {"id": profile.pk, "token": issue_token(user)}
+                for user, profile in zip(users, profiles)
+            ]
+            if role == User.Role.RIDER:
+                for actor in actors[group]:
+                    actor["capacity"] = capacity
 
-    return stub_response(actors)
+    return JsonResponse(actors)
