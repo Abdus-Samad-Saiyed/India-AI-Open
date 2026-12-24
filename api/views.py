@@ -1,4 +1,4 @@
-"""Temporary responses for the Tomato API."""
+"""HTTP handlers for the Tomato API."""
 
 import hmac
 import json
@@ -17,19 +17,15 @@ from django.utils import timezone
 from . import dispatch, orders
 from .auth import issue_token, token_user
 from .models import Offer, Order, OrderStatus, Restaurant, Rider, RiderLocation, User
+from .support import support_answer
 from .tracking import async_tracking_stream, tracking_stream
 
 
-STUB_HEADERS = {"X-Tomato-Mode": "stub"}
 ORDER_STATUSES = OrderStatus.values
 
 
-def stub_response(data, status=200, headers=None):
-    return JsonResponse(data, status=status, headers={**(headers or {}), **STUB_HEADERS})
-
-
 def error_response(message, *, code="INVALID_REQUEST", status=400, headers=None):
-    return stub_response({"error": {"code": code, "message": message}}, status, headers)
+    return JsonResponse({"error": {"code": code, "message": message}}, status=status, headers=headers)
 
 
 def method_not_allowed(method):
@@ -104,7 +100,7 @@ def read_json(request, *, optional=False):
 
 
 def has_text(value):
-    return isinstance(value, str) and bool(value.strip())
+    return isinstance(value, str) and bool(value.strip()) and "\x00" not in value
 
 
 def number_in_range(value, minimum, maximum):
@@ -146,7 +142,7 @@ def visible_order(user, order_id):
 def health(request):
     if request.method != "GET":
         return method_not_allowed("GET")
-    return stub_response({"status": "ok", "mode": "stub"})
+    return JsonResponse({"status": "ok"})
 
 
 def create_order(request):
@@ -363,20 +359,24 @@ def payment_webhook(request):
 def ask_support(request):
     if request.method != "POST":
         return method_not_allowed("POST")
+    user, error = api_user(request)
+    if error:
+        return error
+    if user.role not in (User.Role.CUSTOMER, User.Role.ADMIN):
+        return error_response("This role cannot ask support.", code="FORBIDDEN", status=403)
     body, error = read_json(request)
     if error:
         return error_response(error)
     order_id = body.get("order_id")
     if not has_text(order_id):
         return error_response("order_id must be a non-empty string.")
-    if not has_text(body.get("question")):
-        return error_response("question must be a non-empty string.")
-    return stub_response({
-        "order_id": order_id,
-        "answer": "Support is not connected to real order data in this prototype.",
-        "delay_reason": None,
-        "tool_calls": [],
-    })
+    question = body.get("question")
+    if not has_text(question) or len(question) > 500:
+        return error_response("question must be a non-empty string of at most 500 characters.")
+    order = visible_order(user, order_id)
+    if order is None:
+        return error_response("Order not found.", code="NOT_FOUND", status=404)
+    return JsonResponse(support_answer(order, question))
 
 
 def create_actors(request):

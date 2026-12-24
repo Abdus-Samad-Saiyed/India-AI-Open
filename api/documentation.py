@@ -1,9 +1,7 @@
-"""OpenAPI 3.0 contract, served at /docs and /openapi.json.
+"""OpenAPI 3.0 contract, served at /docs and /openapi.json."""
+from django.http import JsonResponse
 
-This describes the intended API boundary, with explicit prototype limitations.
-Fields not fixed in the brief are provisional.
-"""
-from .views import ORDER_STATUSES, method_not_allowed, stub_response
+from .views import ORDER_STATUSES, method_not_allowed
 
 
 def ref(name):
@@ -21,7 +19,7 @@ def arr(items):
     return {"type": "array", "items": items}
 
 
-def response(schema, description="Illustrative stub response"):
+def response(schema, description="Successful response"):
     return {"description": description, "content": {"application/json": {"schema": schema}}}
 
 
@@ -39,11 +37,12 @@ def operation(
     result = {
         "summary": summary,
         "description": description,
-        "x-intended-roles": list(roles),
+        "x-roles": list(roles),
+        "security": [{"bearerAuth": []}] if roles else [],
         "parameters": list(params),
         "responses": {
             str(status): {
-                "description": "Illustrative stub response",
+                "description": "Successful response",
                 "content": {media_type: {"schema": schema}},
             },
             "400": response(ref("Error"), "Invalid input"),
@@ -105,7 +104,7 @@ SCHEMAS = {
 
 PATHS = {
     "/docs": {"get": operation("Read OpenAPI documentation", {"type": "object"})},
-    "/api/health": {"get": operation("Health", obj({"status": STRING, "mode": STRING}))},
+    "/api/health": {"get": operation("Health", obj({"status": STRING}))},
     "/api/token": {"post": operation(
         "Sign in with a Django account", obj({"id": ID, "role": STRING, "token": STRING}),
         body=obj({"username": TEXT, "password": TEXT}, ("username", "password")),
@@ -156,8 +155,8 @@ PATHS = {
             "order_id": ID, "answer": STRING, "delay_reason": {"type": "string", "nullable": True},
             "tool_calls": arr({"type": "object"}),
         }),
-        roles=("customer",), body=obj({"order_id": TEXT, "question": TEXT}, ("order_id", "question")),
-        description="Returns a fixture explaining that real order data is unavailable.",
+        roles=("customer", "admin"), body=obj({"order_id": TEXT, "question": TEXT}, ("order_id", "question")),
+        description="Selects an order tool and answers using the stored order.",
     )},
     "/api/eval/actors": {"post": operation(
         "Create evaluation actors", ref("ActorResponse"), body=ref("ActorRequest"),
@@ -166,8 +165,12 @@ PATHS = {
 }
 
 PATHS["/api/orders"]["post"]["responses"]["201"]["headers"] = {
-    "Location": {"description": "Mock order resource path", "schema": STRING},
+    "Location": {"description": "Order resource path", "schema": STRING},
 }
+PATHS["/api/orders"]["post"]["responses"]["200"] = response(ref("Order"), "Matching idempotent request")
+PATHS["/api/orders"]["post"]["responses"]["409"] = response(ref("Error"), "Conflicting idempotency key")
+PATHS["/api/payments/webhook"]["post"]["responses"]["401"] = response(ref("Error"), "Invalid or stale signature")
+PATHS["/api/payments/webhook"]["post"]["responses"]["409"] = response(ref("Error"), "Duplicate or conflicting event")
 PATHS["/api/eval/actors"]["post"]["responses"]["404"] = response(ref("Error"), "Evaluation hook disabled")
 
 OPENAPI = {
@@ -175,17 +178,17 @@ OPENAPI = {
     "info": {
         "title": "Tomato API",
         "version": "0.1.0",
-        "description": (
-            "Contract sketch for India AI Open Round 2. All endpoints are stubs. "
-            "JWT roles are listed as intended roles. The current stubs are stateless."
-        ),
+        "description": "Food-delivery backend for India AI Open Round 2.",
     },
     "paths": PATHS,
-    "components": {"schemas": SCHEMAS},
+    "components": {
+        "schemas": SCHEMAS,
+        "securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}},
+    },
 }
 
 
 def openapi(request):
     if request.method != "GET":
         return method_not_allowed("GET")
-    return stub_response(OPENAPI)
+    return JsonResponse(OPENAPI)

@@ -2,6 +2,8 @@
 import hmac
 import json
 from decimal import Decimal
+from io import BytesIO
+from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
@@ -18,41 +20,33 @@ class ContractTests(SimpleTestCase):
             content_type="application/json", **headers,
         )
 
-    def assert_stub(self, response, status=200):
+    def assert_status(self, response, status=200):
         self.assertEqual(response.status_code, status)
-        self.assertEqual(response["X-Tomato-Mode"], "stub")
 
     def test_health(self):
-        self.assert_stub(self.client.get("/api/health"))
-
-    def test_support_refuses_to_invent_data(self):
-        response = self.post("/api/support/ask",
-                             {"order_id": "order-1", "question": "Where is my order?"})
-        self.assert_stub(response)
-        self.assertIsNone(response.json()["delay_reason"])
-        self.assertEqual(response.json()["tool_calls"], [])
+        self.assert_status(self.client.get("/api/health"))
 
     @override_settings(EVAL_ENABLED=False)
     def test_evaluation_disabled(self):
-        self.assert_stub(self.post("/api/eval/actors"), 404)
+        self.assert_status(self.post("/api/eval/actors"), 404)
 
     @override_settings(DEBUG=False)
     def test_trailing_slash_is_not_a_route(self):
         response = self.client.get("/api/orders/order-1/")
-        self.assert_stub(response, 404)
+        self.assert_status(response, 404)
         self.assertEqual(response.json()["error"]["code"], "NOT_FOUND")
 
     def test_wrong_method_and_malformed_body(self):
         response = self.client.get("/api/orders")
-        self.assert_stub(response, 405)
+        self.assert_status(response, 405)
         self.assertEqual(response["Allow"], "POST")
         with override_settings(EVAL_ENABLED=True):
             response = self.client.post("/api/eval/actors", data="{", content_type="application/json")
-        self.assert_stub(response, 400)
+        self.assert_status(response, 400)
 
     def test_docs_cover_all_contract_paths(self):
         response = self.client.get("/docs")
-        self.assert_stub(response)
+        self.assert_status(response)
         document = response.json()
         self.assertEqual(document["openapi"], "3.0.3")
         expected = {
@@ -220,3 +214,33 @@ class OrderApiTests(TestCase):
         self.assertEqual(PaymentEvent.objects.count(), 1)
         response = self.post(f"/api/orders/{order['id']}/status", {"status": "ACCEPTED"}, self.owner)
         self.assertEqual(response.json()["status"], "ACCEPTED")
+
+    @override_settings(OPENAI_API_KEY="")
+    def test_support_uses_saved_order_and_checks_ownership(self):
+        order = self.place().json()
+        question = {"order_id": order["id"], "question": "Why is it taking so long?"}
+        response = self.post("/api/support/ask", question, self.buyer)
+        self.assertEqual(response.json()["delay_reason"], "awaiting_payment")
+        self.assertEqual(response.json()["tool_calls"], [{"name": "check_order_delay"}])
+        record_payment(order_id=order["id"], event_id="support-payment", amount=Decimal("250"))
+        self.assertEqual(
+            self.post("/api/support/ask", question, self.buyer).json()["delay_reason"], "waiting_for_restaurant",
+        )
+        self.assertEqual(self.post("/api/support/ask", question, self.other).status_code, 404)
+
+    @override_settings(OPENAI_API_KEY="unit-test-key")
+    @patch("api.support.urlopen")
+    def test_support_runs_model_selected_tool_with_server_order(self, urlopen):
+        order = self.place().json()
+        urlopen.return_value = BytesIO(json.dumps({
+            "output": [{"type": "function_call", "name": "get_order_status",
+                        "arguments": '{"order_id":"ignored"}'}],
+        }).encode())
+        response = self.post(
+            "/api/support/ask", {"order_id": order["id"], "question": "Where is my order?"}, self.buyer,
+        )
+        self.assertEqual(response.json()["answer"], "Order status is PLACED.")
+        self.assertEqual(response.json()["order_id"], order["id"])
+        upstream = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(upstream["tool_choice"], "required")
+        self.assertNotIn(order["id"], upstream["input"])
