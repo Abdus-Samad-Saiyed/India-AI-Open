@@ -2,6 +2,17 @@
 
 Tomato is a food-delivery backend for the India AI Open Round 2 challenge. The Django app serves the API and a small test page. A separate process handles dispatch.
 
+## Try a delivery on Railway
+
+Open the [live test page](https://preview-6cab0b7e187b4012.up.railway.app/) and have the organizer-provided mock payment webhook secret handy.
+
+1. Click **Create test actors**, then **Place order**. You can leave the total and delivery coordinates at their defaults.
+2. In **Mock payment**, enter the webhook secret and click **Sign and send payment**.
+3. In **Order**, click **Accept order**, then **Mark ready**.
+4. In **Rider**, click **Send location** and **Refresh offers**. If the offer list is empty, wait a few seconds and refresh it again. Select the offer for your order and click **Accept offer**.
+5. Click **Picked up**, then **Start tracking**. Set the rider latitude to `28.625` and longitude to `77.213`, then click **Send location** again to see the ETA drop.
+6. Click **Delivered**. Tracking should show `DELIVERED` with an ETA of zero. Click **Ask support** to confirm the status.
+
 ## Run on Windows
 
 Use Python 3.14. SQLite is the default for a single local demo. Use PostgreSQL for concurrent dispatch and load checks.
@@ -20,9 +31,9 @@ Start the worker in a second terminal with the same database environment.
 .\.venv\Scripts\python.exe manage.py run_dispatch
 ```
 
-Open the [test page](http://127.0.0.1:8000/) or [OpenAPI JSON](http://127.0.0.1:8000/docs). The examples below assume the API is running on port 8000.
+Open the [local test page](http://127.0.0.1:8000/) or [OpenAPI JSON](http://127.0.0.1:8000/docs).
 
-## Try a delivery
+## Try a delivery locally
 
 Set these in the API terminal before starting the server. Use your own local test secret.
 
@@ -33,11 +44,7 @@ $env:PAYMENT_WEBHOOK_SECRET = 'your-local-test-secret'
 
 The app reads the process environment. [.env.example](.env.example) lists the available settings.
 
-1. Click **Create test actors** and **Place order**.
-2. Enter the local webhook secret and click **Sign and send payment**.
-3. Click **Accept order**, then **Mark ready**.
-4. Send the rider's location and refresh offers while the worker is running. Accept the offer, then start tracking as the customer.
-5. Mark the order picked up. Edit the rider coordinates and send a location update to see the ETA change. Mark the order delivered and ask support about it.
+Follow the [Railway walkthrough](#try-a-delivery-on-railway) on the local test page and enter your local webhook secret in step 2.
 
 The test page can also sign in to a provisioned Django account. Bearer tokens and the mock payment secret stay in the page. Use localhost or HTTPS for browser payment signing.
 
