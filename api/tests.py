@@ -34,6 +34,16 @@ class ContractTests(SimpleTestCase):
         with override_settings(EVAL_ENABLED=True):
             self.assertContains(self.client.get("/"), "Create test actors")
 
+    def test_workbench_batch_demo_requires_both_flags(self):
+        for eval_enabled, batching_enabled in ((True, False), (False, True), (True, True)):
+            with self.subTest(eval_enabled=eval_enabled, batching_enabled=batching_enabled):
+                with override_settings(EVAL_ENABLED=eval_enabled, ROUTE_BATCHING_ENABLED=batching_enabled):
+                    response = self.client.get("/")
+                if eval_enabled and batching_enabled:
+                    self.assertContains(response, "Run two-order demo")
+                else:
+                    self.assertNotContains(response, "Run two-order demo")
+
     @override_settings(EVAL_ENABLED=False)
     def test_evaluation_disabled(self):
         self.assert_status(self.post("/api/eval/actors"), 404)

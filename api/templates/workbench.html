@@ -84,6 +84,10 @@
       <label>Webhook secret<input id="secret" type="password" autocomplete="off"></label>
       <button data-action="pay">Sign and send payment</button>
       <pre id="pay-result" aria-live="polite"></pre>
+      {% if eval_enabled and route_batching_enabled %}
+      <button id="batch-demo">Run two-order demo</button>
+      <pre id="batch-result" aria-live="polite"></pre>
+      {% endif %}
     </section>
     <section>
       <h2>Track and ask</h2>
@@ -150,15 +154,90 @@ async function changeStatus(status, ...roles) {
   show("order-result", result);
 }
 
+function createTestActors(riders, near) {
+  return call("/api/eval/actors", {
+    method: "POST", body: {riders, restaurants: 1, customers: 1, rider_capacity: 2, near},
+  });
+}
+
+async function sendPayment(order, secret) {
+  if (!secret) throw new Error("Enter the webhook secret configured on the server.");
+  const body = JSON.stringify({
+    id: crypto.randomUUID(), type: "payment.succeeded", data: {order_id: order.id, amount: order.total},
+  });
+  const timestamp = Math.floor(Date.now() / 1000);
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret),
+    {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp + "." + body)));
+  const signature = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return call("/api/payments/webhook", {
+    method: "POST", body, headers: {"X-Signature": "t=" + timestamp + ",v1=" + signature},
+  });
+}
+
+async function runBatchDemo() {
+  const secret = value("secret");
+  if (!secret) throw new Error("Enter the webhook secret before running the demo.");
+  const near = {lat: 20 + Math.random() * 8, lng: 74 + Math.random() * 7};
+  const {customers: [customer], restaurants: [restaurant], riders} = await createTestActors(2, near);
+  const [firstRider, otherRider] = riders;
+  const riderPath = rider => "/api/riders/" + rider.id;
+  const move = (rider, offset) => call(riderPath(rider) + "/location", {
+    method: "POST", token: rider.token, body: {lat: near.lat + offset, lng: near.lng},
+  });
+  const mark = (order, actor, status) => call("/api/orders/" + order.id + "/status", {
+    method: "POST", token: actor.token, body: {status},
+  });
+
+  async function offerOrder(dropoffOffset) {
+    const order = await call("/api/orders", {
+      method: "POST", token: customer.token, headers: {"Idempotency-Key": crypto.randomUUID()},
+      body: {restaurant_id: restaurant.id, total: 250,
+             delivery_location: {lat: near.lat + 0.01 + dropoffOffset, lng: near.lng}},
+    });
+    await sendPayment(order, secret);
+    await mark(order, restaurant, "ACCEPTED");
+    await mark(order, restaurant, "READY");
+    for (let attempt = 0; attempt < 24; attempt++) {
+      for (const rider of riders) {
+        const {offers} = await call(riderPath(rider) + "/offers", {token: rider.token});
+        const offer = offers.find(item => item.order_id === order.id);
+        if (offer) {
+          await call(riderPath(rider) + "/offers/" + offer.offer_id + "/accept", {
+            method: "POST", token: rider.token,
+          });
+          return {order, rider};
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    throw new Error("The dispatch worker did not offer the demo order in time.");
+  }
+
+  show("batch-result", "Waiting for two offers…");
+  await move(firstRider, 0.001);
+  await move(otherRider, 0.003);
+  const first = await offerOrder(0);
+  await move(otherRider, 0);
+  const second = await offerOrder(0.001);
+  for (const {order, rider} of [first, second]) {
+    await mark(order, rider, "PICKED_UP");
+  }
+  const delivered = [];
+  for (const {order, rider} of [first, second]) {
+    const result = await mark(order, rider, "DELIVERED");
+    delivered.push({order_id: result.id, rider_id: rider.id, status: result.status});
+  }
+  show("batch-result", {same_rider: first.rider.id === second.rider.id, orders: delivered});
+}
+
 const actions = {
   async summary() {
     show("dispatch-result", await call("/api/admin/dispatch", {token: account("ADMIN").token}));
   },
   async actors() {
-    const result = await call("/api/eval/actors", {
-      method: "POST",
-      body: {riders: 1, restaurants: 1, customers: 1, rider_capacity: 2, near: {lat: 28.614, lng: 77.209}},
-    });
+    const result = await createTestActors(1, {lat: 28.614, lng: 77.209});
     remember("CUSTOMER", result.customers[0]);
     remember("RESTAURANT", result.restaurants[0]);
     remember("RIDER", result.riders[0]);
@@ -210,19 +289,7 @@ const actions = {
   },
   async pay() {
     const order = await call(orderPath(), {token: account("CUSTOMER", "RESTAURANT", "ADMIN").token});
-    if (!value("secret")) throw new Error("Enter the webhook secret configured on the server.");
-    const body = JSON.stringify({
-      id: crypto.randomUUID(), type: "payment.succeeded", data: {order_id: order.id, amount: order.total},
-    });
-    const timestamp = Math.floor(Date.now() / 1000);
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey("raw", encoder.encode(value("secret")),
-      {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
-    const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp + "." + body)));
-    const signature = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-    show("pay-result", await call("/api/payments/webhook", {
-      method: "POST", body, headers: {"X-Signature": "t=" + timestamp + ",v1=" + signature},
-    }));
+    show("pay-result", await sendPayment(order, value("secret")));
   },
   async track() {
     tracker?.abort();
@@ -273,6 +340,12 @@ async function run(action) {
 for (const button of document.querySelectorAll("[data-action]")) {
   button.addEventListener("click", () => run(actions[button.dataset.action]));
 }
+const batchButton = byId("batch-demo");
+batchButton?.addEventListener("click", async () => {
+  batchButton.disabled = true;
+  await run(runBatchDemo);
+  batchButton.disabled = false;
+});
 byId("login").addEventListener("submit", event => {
   event.preventDefault();
   run(async () => {

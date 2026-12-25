@@ -176,7 +176,10 @@ def health(request):
 def workbench(request):
     if request.method != "GET":
         return method_not_allowed("GET")
-    return render(request, "workbench.html", {"eval_enabled": settings.EVAL_ENABLED})
+    return render(request, "workbench.html", {
+        "eval_enabled": settings.EVAL_ENABLED,
+        "route_batching_enabled": settings.ROUTE_BATCHING_ENABLED,
+    })
 
 
 def dispatch_summary(request):
