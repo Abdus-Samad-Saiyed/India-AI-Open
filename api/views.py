@@ -4,10 +4,12 @@ import hmac
 import json
 import re
 from decimal import Decimal
+from time import time
 from typing import TypeGuard
 
 from django.conf import settings
 from django.contrib.auth import authenticate
+from django.core.cache import cache
 from django.core.handlers.asgi import ASGIRequest
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -24,10 +26,31 @@ from .tracking import async_tracking_stream, tracking_stream
 
 
 ORDER_STATUSES = OrderStatus.values
+LOCATION_REQUESTS_PER_MINUTE = 60
+SUPPORT_REQUESTS_PER_MINUTE = 20
 
 
 def error_response(message, *, code="INVALID_REQUEST", status=400, headers=None):
     return JsonResponse({"error": {"code": code, "message": message}}, status=status, headers=headers)
+
+
+def rate_limit(scope, actor_id, limit):
+    minute, elapsed = divmod(int(time()), 60)
+    key = f"tomato:rate:{scope}:{actor_id}:{minute}"
+    if cache.add(key, 1, timeout=60):
+        return None
+    try:
+        count = cache.incr(key)
+    except ValueError:
+        # The cache can evict a counter between add and incr.
+        cache.add(key, 1, timeout=60)
+        return None
+    if count > limit:
+        return error_response(
+            "Too many requests. Try again in the next minute.",
+            code="RATE_LIMITED", status=429, headers={"Retry-After": str(60 - elapsed)},
+        )
+    return None
 
 
 def method_not_allowed(method):
@@ -277,6 +300,9 @@ def update_location(request, rider_id):
     location = read_location(body)
     if isinstance(location, JsonResponse):
         return location
+    limited = rate_limit("location", rider.pk, LOCATION_REQUESTS_PER_MINUTE)
+    if limited is not None:
+        return limited
     lat, lng = location
     RiderLocation.objects.update_or_create(
         rider=rider, defaults={"lat": lat, "lng": lng, "seen_at": Now()},
@@ -387,6 +413,9 @@ def ask_support(request):
     order = visible_order(user, order_id)
     if order is None:
         return error_response("Order not found.", code="NOT_FOUND", status=404)
+    limited = rate_limit("support", user.pk, SUPPORT_REQUESTS_PER_MINUTE)
+    if limited is not None:
+        return limited
     return JsonResponse(support_answer(order, question))
 
 

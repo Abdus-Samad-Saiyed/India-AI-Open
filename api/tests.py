@@ -75,6 +75,9 @@ class ContractTests(SimpleTestCase):
         self.assertEqual(self.client.get("/openapi.json").json(), document)
         track = document["paths"]["/api/orders/{id}/track"]["get"]
         self.assertIn("text/event-stream", track["responses"]["200"]["content"])
+        for route in ("/api/riders/{id}/location", "/api/support/ask"):
+            limited = document["paths"][route]["post"]["responses"]["429"]
+            self.assertIn("Retry-After", limited["headers"])
 
 
 class ActorTests(TestCase):
@@ -133,6 +136,43 @@ class ActorTests(TestCase):
             content_type="application/json", headers={"Authorization": f"Bearer {issue_token(user)}"},
         )
         self.assertEqual(response.status_code, 401)
+
+    @patch("api.views.time", return_value=6007)
+    def test_location_rate_limit_is_per_rider_and_resets(self, clock):
+        owner = User.objects.create_user(username="frequent-rider", role=User.Role.RIDER)
+        rider = Rider.objects.create(owner=owner)
+        other = User.objects.create_user(username="other-rider", role=User.Role.RIDER)
+        other_rider = Rider.objects.create(owner=other)
+        token = issue_token(owner)
+        route = f"/api/riders/{rider.pk}/location"
+        for _ in range(60):
+            response = self.client.post(
+                route, {"lat": 28.6, "lng": 77.2}, content_type="application/json",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        update = {"lat": 28.7, "lng": 77.2}
+        response = self.client.post(
+            route, update, content_type="application/json", headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["error"]["code"], "RATE_LIMITED")
+        self.assertEqual(response["Retry-After"], "53")
+        self.assertEqual(RiderLocation.objects.get(rider=rider).lat, 28.6)
+        response = self.client.post(
+            f"/api/riders/{other_rider.pk}/location", update, content_type="application/json",
+            headers={"Authorization": f"Bearer {issue_token(other)}"},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        clock.return_value = 6060
+        response = self.client.post(
+            route, update, content_type="application/json", headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(RiderLocation.objects.get(rider=rider).lat, 28.7)
+
 
 class OrderApiTests(TestCase):
     @classmethod
@@ -235,6 +275,28 @@ class OrderApiTests(TestCase):
             self.post("/api/support/ask", question, self.buyer).json()["delay_reason"], "waiting_for_restaurant",
         )
         self.assertEqual(self.post("/api/support/ask", question, self.other).status_code, 404)
+
+    @patch("api.views.support_answer", return_value={"answer": "Order status is PLACED."})
+    @patch("api.views.time", return_value=6007)
+    def test_support_rate_limit_prevents_extra_tool_calls(self, clock, answer):
+        order = self.place().json()
+        question = {"order_id": order["id"], "question": "Where is my order?"}
+        for _ in range(20):
+            self.assertEqual(self.post("/api/support/ask", question, self.buyer).status_code, 200)
+
+        second = self.post(
+            "/api/orders", {"restaurant_id": str(self.restaurant.pk), "total": 250},
+            self.buyer, **{"Idempotency-Key": "dinner"},
+        ).json()
+        question["order_id"] = second["id"]
+        response = self.post("/api/support/ask", question, self.buyer)
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response["Retry-After"], "53")
+        self.assertEqual(answer.call_count, 20)
+
+        clock.return_value = 6060
+        self.assertEqual(self.post("/api/support/ask", question, self.buyer).status_code, 200)
+        self.assertEqual(answer.call_count, 21)
 
     @override_settings(OPENAI_API_KEY="unit-test-key")
     @patch("api.support.urlopen")

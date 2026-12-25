@@ -1,7 +1,7 @@
 """OpenAPI 3.0 contract, served at /docs and /openapi.json."""
 from django.http import JsonResponse
 
-from .views import ORDER_STATUSES, method_not_allowed
+from .views import LOCATION_REQUESTS_PER_MINUTE, ORDER_STATUSES, SUPPORT_REQUESTS_PER_MINUTE, method_not_allowed
 
 
 def ref(name):
@@ -128,6 +128,7 @@ PATHS = {
     "/api/riders/{id}/location": {"post": operation(
         "Ingest rider location", obj({"rider_id": ID, "lat": NUMBER, "lng": NUMBER, "online": BOOL}),
         roles=("rider",), params=(RESOURCE_ID,), body=ref("Location"),
+        description=f"Accepts up to {LOCATION_REQUESTS_PER_MINUTE} updates per minute per rider.",
     )},
     "/api/riders/{id}/offers": {"get": operation(
         "Read rider offers", obj({"offers": arr(ref("Offer"))}, ("offers",)),
@@ -156,7 +157,10 @@ PATHS = {
             "tool_calls": arr({"type": "object"}),
         }),
         roles=("customer", "admin"), body=obj({"order_id": TEXT, "question": TEXT}, ("order_id", "question")),
-        description="Selects an order tool and answers using the stored order.",
+        description=(
+            "Selects an order tool and answers using the stored order. "
+            f"Accepts up to {SUPPORT_REQUESTS_PER_MINUTE} questions per minute per account."
+        ),
     )},
     "/api/eval/actors": {"post": operation(
         "Create evaluation actors", ref("ActorResponse"), body=ref("ActorRequest"),
@@ -172,6 +176,16 @@ PATHS["/api/orders"]["post"]["responses"]["409"] = response(ref("Error"), "Confl
 PATHS["/api/payments/webhook"]["post"]["responses"]["401"] = response(ref("Error"), "Invalid or stale signature")
 PATHS["/api/payments/webhook"]["post"]["responses"]["409"] = response(ref("Error"), "Duplicate or conflicting event")
 PATHS["/api/eval/actors"]["post"]["responses"]["404"] = response(ref("Error"), "Evaluation hook disabled")
+for route in ("/api/riders/{id}/location", "/api/support/ask"):
+    PATHS[route]["post"]["responses"]["429"] = {
+        **response(ref("Error"), "Account rate limit reached"),
+        "headers": {
+            "Retry-After": {
+                "description": "Seconds until the next minute starts",
+                "schema": {"type": "integer", "minimum": 1, "maximum": 60},
+            },
+        },
+    }
 
 OPENAPI = {
     "openapi": "3.0.3",
