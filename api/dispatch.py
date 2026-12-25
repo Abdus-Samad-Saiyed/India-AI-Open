@@ -1,6 +1,7 @@
 from datetime import timedelta
 from math import asin, cos, radians, sin, sqrt
 
+from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Count, F, Q
 from django.utils import timezone
@@ -9,6 +10,8 @@ from .models import DispatchJob, Offer, Order, OrderStatus, Rider, RiderLocation
 
 
 RADIUS_KM = 5
+BATCH_PICKUP_TOLERANCE_KM = 0.25
+BATCH_DROPOFF_RADIUS_KM = 0.5
 OFFLINE_AFTER = timedelta(seconds=60)
 OFFER_WINDOW = timedelta(seconds=30)
 RETRY_AFTER = timedelta(seconds=5)
@@ -22,7 +25,7 @@ def distance_km(lat1, lng1, lat2, lng2):
     return 12742 * asin(sqrt(min(1, max(0, value))))
 
 
-def nearest_rider(order, now):
+def choose_rider(order, now):
     latitude, longitude = order.restaurant.lat, order.restaurant.lng
     recent = Offer.objects.filter(order=order, offered_at__gt=now - OFFLINE_AFTER)
     busy = (
@@ -39,11 +42,35 @@ def nearest_rider(order, now):
         .filter(occupied__lt=F("rider__capacity"))
         .values_list("rider_id", "lat", "lng")
     )
-    best = min(
-        ((distance_km(latitude, longitude, lat, lng), rider_id) for rider_id, lat, lng in nearby),
-        default=None,
+    pickup_distances = {
+        rider_id: distance_km(latitude, longitude, lat, lng)
+        for rider_id, lat, lng in nearby
+    }
+    best = min(((distance, rider_id) for rider_id, distance in pickup_distances.items()), default=None)
+    if best is None or best[0] > RADIUS_KM:
+        return None
+    if not settings.ROUTE_BATCHING_ENABLED or order.delivery_lat is None or order.delivery_lng is None:
+        return best[1]
+
+    pickup_limit = min(RADIUS_KM, best[0] + BATCH_PICKUP_TOLERANCE_KM)
+    shared_pickups = Offer.objects.filter(
+        ACTIVE_ASSIGNMENT,
+        rider_id__in=[rider_id for rider_id, distance in pickup_distances.items() if distance <= pickup_limit],
+        rider__capacity=2,
+        order__restaurant_id=order.restaurant_id,
+        order__status=OrderStatus.READY,
+        order__delivery_lat__isnull=False,
+        order__delivery_lng__isnull=False,
+    ).values_list("rider_id", "order__delivery_lat", "order__delivery_lng")
+    batch = min(
+        (
+            (pickup_distances[rider_id], rider_id)
+            for rider_id, lat, lng in shared_pickups
+            if distance_km(order.delivery_lat, order.delivery_lng, lat, lng) <= BATCH_DROPOFF_RADIUS_KM
+        ),
+        default=best,
     )
-    return best[1] if best is not None and best[0] <= RADIUS_KM else None
+    return batch[1]
 
 
 def run_dispatch_batch(limit=100):
@@ -81,7 +108,7 @@ def dispatch_order(order_id):
             return
 
         job.run_after = now + RETRY_AFTER
-        rider_id = nearest_rider(order, now)
+        rider_id = choose_rider(order, now)
         if rider_id is not None:
             rider = Rider.objects.select_for_update().get(pk=rider_id)
             now = timezone.now()

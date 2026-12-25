@@ -6,18 +6,19 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.db import connection, connections
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from .auth import issue_token
 from .dispatch import OFFLINE_AFTER, OFFER_WINDOW, accept_offer, run_dispatch_batch
 from .models import DispatchJob, Offer, OrderStatus, Restaurant, Rider, RiderLocation, User
-from .orders import accept_order, create_order, mark_order_ready, record_payment
+from .orders import accept_order, advance_delivery, create_order, mark_order_ready, record_payment
 
 
-def ready_order(customer, restaurant, key):
+def ready_order(customer, restaurant, key, *, delivery=None):
     order, _ = create_order(
         customer=customer, restaurant=restaurant, total=Decimal("100"), idempotency_key=key,
+        delivery=delivery,
     )
     record_payment(order_id=order.pk, event_id=key, amount=Decimal("100"))
     accept_order(order_id=order.pk, restaurant=restaurant)
@@ -91,6 +92,59 @@ class DispatchTests(TestCase):
         second = ready_order(self.buyer, self.restaurant, "second")
         run_dispatch_batch()
         self.assertEqual(first.offers.get().rider_id, self.near.pk)
+        self.assertEqual(second.offers.get().rider_id, self.far.pk)
+
+    def first_order_for_batch(self):
+        self.near.capacity = 2
+        self.near.save(update_fields=["capacity"])
+        first = ready_order(self.buyer, self.restaurant, "first", delivery=(28.626, 77.214))
+        run_dispatch_batch()
+        accept_offer(rider=self.near, offer_id=first.offers.get().pk)
+        RiderLocation.objects.filter(rider=self.far).update(lat=self.restaurant.lat)
+        return first
+
+    @override_settings(ROUTE_BATCHING_ENABLED=True)
+    def test_route_batching_prefers_a_shared_pickup(self):
+        first = self.first_order_for_batch()
+        second = ready_order(self.buyer, self.restaurant, "second", delivery=(28.627, 77.214))
+        run_dispatch_batch()
+        second_offer = second.offers.get()
+        self.assertEqual(second_offer.rider_id, self.near.pk)
+        accept_offer(rider=self.near, offer_id=second_offer.pk)
+
+        third = ready_order(self.buyer, self.restaurant, "third", delivery=(28.628, 77.214))
+        run_dispatch_batch()
+        self.assertEqual(third.offers.get().rider_id, self.far.pk)
+
+        for order in (first, second):
+            for status in (OrderStatus.PICKED_UP, OrderStatus.DELIVERED):
+                advance_delivery(order_id=order.pk, user=self.near.owner, status=status)
+            self.assertIsNotNone(order.offers.get().released_at)
+
+    @override_settings(ROUTE_BATCHING_ENABLED=False)
+    def test_route_batching_can_be_disabled(self):
+        self.first_order_for_batch()
+        second = ready_order(self.buyer, self.restaurant, "second", delivery=(28.627, 77.214))
+        run_dispatch_batch()
+        self.assertEqual(second.offers.get().rider_id, self.far.pk)
+
+    @override_settings(ROUTE_BATCHING_ENABLED=True)
+    def test_route_batching_skips_distant_or_missing_dropoffs(self):
+        self.first_order_for_batch()
+        self.far.capacity = 2
+        self.far.save(update_fields=["capacity"])
+        for key, delivery in (("distant", (28.65, 77.214)), ("missing", None)):
+            with self.subTest(key=key):
+                second = ready_order(self.buyer, self.restaurant, key, delivery=delivery)
+                run_dispatch_batch()
+                self.assertEqual(second.offers.get().rider_id, self.far.pk)
+
+    @override_settings(ROUTE_BATCHING_ENABLED=True)
+    def test_route_batching_skips_a_farther_pickup(self):
+        self.first_order_for_batch()
+        RiderLocation.objects.filter(rider=self.near).update(lat=28.61)
+        second = ready_order(self.buyer, self.restaurant, "second", delivery=(28.627, 77.214))
+        run_dispatch_batch()
         self.assertEqual(second.offers.get().rider_id, self.far.pk)
 
     @patch("api.tracking.sleep")
