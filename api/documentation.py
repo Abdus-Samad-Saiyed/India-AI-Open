@@ -64,7 +64,8 @@ STATUS = {"type": "string", "enum": list(ORDER_STATUSES)}
 ID = {"type": "string", "minLength": 1}
 TEXT = {"type": "string", "pattern": r"\S"}
 MONEY = {"type": "number", "minimum": 0, "maximum": 10**12}
-COUNT = {"type": "integer", "minimum": 0, "maximum": 10000}
+NONNEGATIVE_INTEGER = {"type": "integer", "minimum": 0}
+COUNT = NONNEGATIVE_INTEGER | {"maximum": 10000}
 CAPACITY = {"type": "integer", "minimum": 1}
 RESOURCE_ID = param("id")
 OFFER_ID = param("offerId")
@@ -105,6 +106,11 @@ SCHEMAS = {
 PATHS = {
     "/docs": {"get": operation("Read OpenAPI documentation", {"type": "object"})},
     "/api/health": {"get": operation("Health", obj({"status": STRING}))},
+    "/api/admin/dispatch": {"get": operation(
+        "Read dispatch summary",
+        obj({field: NONNEGATIVE_INTEGER for field in ("waiting_orders", "expired_offers", "offline_riders")}),
+        roles=("admin",),
+    )},
     "/api/token": {"post": operation(
         "Sign in with a Django account", obj({"id": ID, "role": STRING, "token": STRING}),
         body=obj({"username": TEXT, "password": TEXT}, ("username", "password")),

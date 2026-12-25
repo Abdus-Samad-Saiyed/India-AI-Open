@@ -44,6 +44,11 @@
       </form>
       <p id="accounts">No active accounts.</p>
     </section>
+    <section class="wide" id="dispatch-summary" hidden>
+      <h2>Dispatch summary</h2>
+      <button data-action="summary">Refresh dispatch summary</button>
+      <pre id="dispatch-result" aria-live="polite"></pre>
+    </section>
     <section>
       <h2>Order</h2>
       <label>Restaurant ID<input id="restaurant"></label>
@@ -112,6 +117,7 @@ function account(...roles) {
 function remember(role, actor) {
   accounts[role] = actor;
   if (role === "RESTAURANT") byId("restaurant").value = actor.id;
+  if (role === "ADMIN") byId("dispatch-summary").hidden = false;
   show("accounts", Object.keys(accounts).join(" · "));
 }
 
@@ -145,6 +151,9 @@ async function changeStatus(status, ...roles) {
 }
 
 const actions = {
+  async summary() {
+    show("dispatch-result", await call("/api/admin/dispatch", {token: account("ADMIN").token}));
+  },
   async actors() {
     const result = await call("/api/eval/actors", {
       method: "POST",

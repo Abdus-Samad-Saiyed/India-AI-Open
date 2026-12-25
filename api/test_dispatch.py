@@ -94,6 +94,23 @@ class DispatchTests(TestCase):
         self.assertEqual(first.offers.get().rider_id, self.near.pk)
         self.assertEqual(second.offers.get().rider_id, self.far.pk)
 
+    def test_dispatch_summary_counts_waiting_orders_offers_and_offline_riders(self):
+        order = ready_order(self.buyer, self.restaurant, "waiting")
+        now = timezone.now()
+        Offer.objects.create(order=order, rider=self.near, expires_at=now)
+        Offer.objects.create(order=order, rider=self.far, status=Offer.Status.EXPIRED, expires_at=now)
+        RiderLocation.objects.filter(rider=self.far).update(seen_at=now - OFFLINE_AFTER)
+        Rider.objects.create(owner=User.objects.create_user(username="new-rider", role=User.Role.RIDER))
+        admin = User.objects.create_user(username="ops", role=User.Role.ADMIN)
+
+        route = "/api/admin/dispatch"
+        self.assertEqual(self.client.get(route).status_code, 401)
+        self.assertEqual(self.client.get(
+            route, headers={"Authorization": f"Bearer {issue_token(self.buyer)}"},
+        ).status_code, 403)
+        response = self.client.get(route, headers={"Authorization": f"Bearer {issue_token(admin)}"})
+        self.assertEqual(response.json(), {"waiting_orders": 1, "expired_offers": 2, "offline_riders": 2})
+
     def first_order_for_batch(self):
         self.near.capacity = 2
         self.near.save(update_fields=["capacity"])

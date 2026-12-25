@@ -6,6 +6,7 @@ from api.documentation import openapi
 urlpatterns = [
     path("", views.workbench, name="workbench"),
     path("api/health", views.health, name="health"),
+    path("api/admin/dispatch", views.dispatch_summary, name="dispatch-summary"),
     path("api/token", views.login, name="token"),
     path("api/orders", views.create_order, name="create-order"),
     path("api/orders/<str:order_id>", views.get_order, name="get-order"),

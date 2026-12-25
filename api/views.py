@@ -13,6 +13,7 @@ from django.core.cache import cache
 from django.core.handlers.asgi import ASGIRequest
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.db.models.functions import Now
 from django.http import HttpRequest, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
@@ -20,7 +21,7 @@ from django.utils import timezone
 
 from . import dispatch, orders
 from .auth import issue_token, token_user
-from .models import Offer, Order, OrderStatus, Restaurant, Rider, RiderLocation, User
+from .models import DispatchJob, Offer, Order, OrderStatus, Restaurant, Rider, RiderLocation, User
 from .support import support_answer
 from .tracking import async_tracking_stream, tracking_stream
 
@@ -176,6 +177,25 @@ def workbench(request):
     if request.method != "GET":
         return method_not_allowed("GET")
     return render(request, "workbench.html", {"eval_enabled": settings.EVAL_ENABLED})
+
+
+def dispatch_summary(request):
+    if request.method != "GET":
+        return method_not_allowed("GET")
+    user = api_user(request, User.Role.ADMIN)
+    if isinstance(user, JsonResponse):
+        return user
+
+    now = timezone.now()
+    return JsonResponse({
+        "waiting_orders": DispatchJob.objects.filter(order__status=OrderStatus.READY).count(),
+        "expired_offers": Offer.objects.filter(
+            Q(status=Offer.Status.EXPIRED) | Q(status=Offer.Status.PENDING, expires_at__lte=now),
+        ).count(),
+        "offline_riders": Rider.objects.filter(owner__is_active=True).exclude(
+            location__seen_at__gt=now - dispatch.OFFLINE_AFTER,
+        ).count(),
+    })
 
 
 def create_order(request):
