@@ -26,7 +26,7 @@ I chose to check the evaluator API first and add the order rules in stages. My m
 | Server-sent events for customer tracking | Tracking sends status and location in one direction. Riders write locations through their existing HTTP endpoint. | Each connected client polls the database through Django. The number of reads grows with the number of streams. |
 | Application-owned support answers | The model can select a tool. Python reads the authorized order and formats the answer from saved data. | Support covers a small set of order questions and relies on the status and timestamps the app records. |
 
-The [decision timeline](docs/DECISION_TIMELINE.md) records how the design developed. I explain how I used Codex in [Contributions and AI use](CONTRIBUTIONS.md).
+The [decision timeline](docs/DECISION_TIMELINE.md) records how the design developed. I explain how I used Codex in [Contributions and AI use](docs/CONTRIBUTIONS.md).
 
 ## API call flow
 

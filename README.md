@@ -116,7 +116,7 @@ The full local run with batching enabled delivered **200 of 200 orders in 73.83 
 
 I chose to start with the evaluator API and add order creation, payment, and dispatch in stages. I specified that marking an order ready and saving its dispatch job must happen together. I also chose the features to show in the walkthrough and required a full test delivery over the public URL.
 
-I used Codex to explore design options, write and test the code, and set up Railway. I claimed the VM under my account. The [contributions file](CONTRIBUTIONS.md) explains my decisions, where Codex helped, and how the app uses OpenAI.
+I used Codex to explore design options, write and test the code, and set up Railway. I claimed the VM under my account. The [contributions file](docs/CONTRIBUTIONS.md) explains my decisions, where Codex helped, and how the app uses OpenAI.
 
 ## Deploy
 
@@ -136,5 +136,5 @@ Set `OPENAI_API_KEY` to let the configured OpenAI model choose the support tool.
 ## Project docs
 
 - [Architecture and API call flow](ARCHITECTURE.md) shows how requests, orders, and the worker fit together.
-- [Contributions and AI use](CONTRIBUTIONS.md) describes my decisions and where Codex helped.
+- [Contributions and AI use](docs/CONTRIBUTIONS.md) describes my decisions and where Codex helped.
 - [Decision timeline](docs/DECISION_TIMELINE.md) links those choices to the commits.

@@ -1,6 +1,6 @@
 # Tomato decision timeline
 
-I’ve grouped my decisions and Codex’s work by the commit where each change landed. Times are Git author times in IST. See [Contributions and AI use](../CONTRIBUTIONS.md) for my role and [Architecture](../ARCHITECTURE.md) for the technical decisions.
+I’ve grouped my decisions and Codex’s work by the commit where each change landed. Times are Git author times in IST. See [Contributions and AI use](CONTRIBUTIONS.md) for my role and [Architecture](../ARCHITECTURE.md) for the technical decisions.
 
 I started with the evaluator’s fixed routes and wrote down assumptions for inputs the brief left open. Each stage had to stay runnable and testable before I moved on.
 
