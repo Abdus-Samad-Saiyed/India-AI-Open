@@ -28,6 +28,7 @@ TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP
 APPEND_SLASH = False
 ASGI_APPLICATION = "tomato.asgi.application"
 WSGI_APPLICATION = "tomato.wsgi.application"
+# The web app and worker read the same database settings. SQLite is for the local demo.
 if os.getenv("POSTGRES_DB"):
     DATABASES = {
         "default": {

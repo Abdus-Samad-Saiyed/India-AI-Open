@@ -99,6 +99,7 @@ def main():
     delivered = 0
     started = monotonic()
     with ThreadPoolExecutor(max_workers=16) as pool:
+        # Prepare and pay for each order before opening the batch to dispatch.
         order_ids = list(pool.map(prepare_order, range(args.orders)))
         list(pool.map(send_location, enumerate(riders)))
         next_ping = monotonic() + 5

@@ -14,6 +14,7 @@ from .models import Offer, Order, OrderStatus
 
 
 def tracking_snapshot(order):
+    """Build the current status, rider position, and ETA for tracking or support."""
     assignment = order.offers.select_related("rider__location").filter(
         status=Offer.Status.ACCEPTED,
     ).first()
@@ -44,6 +45,7 @@ def tracking_snapshot(order):
 
 
 def tracking_ticks(order_id: UUID, customer_id: UUID) -> Iterator[tuple[str, bool]]:
+    """Read snapshots, emitting changes or keep-alives until tracking finishes."""
     previous = None
     for second in range(120):
         order = Order.objects.select_related("restaurant").filter(
@@ -73,6 +75,7 @@ def tracking_stream(order_id: UUID, customer_id: UUID) -> Iterator[bytes]:
 
 
 async def async_tracking_stream(order_id: UUID, customer_id: UUID) -> AsyncIterator[bytes]:
+    """Run the database reads off the ASGI event loop and stream the same events."""
     ticks = tracking_ticks(order_id, customer_id)
     next_tick = sync_to_async(next)
     while (tick := await next_tick(ticks, None)) is not None:

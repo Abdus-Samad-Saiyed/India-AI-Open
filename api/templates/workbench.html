@@ -126,6 +126,7 @@ function remember(role, actor) {
 }
 
 async function call(path, {method = "GET", token, body, headers = {}} = {}) {
+  // The test page uses the same endpoints as an external API client.
   const response = await fetch(path, {
     method,
     headers: {...headers, ...(token ? {Authorization: "Bearer " + token} : {}),
@@ -219,6 +220,7 @@ async function runBatchDemo() {
   await move(firstRider, 0.001);
   await move(otherRider, 0.003);
   const first = await offerOrder(0);
+  // Move the other rider closer so the second offer demonstrates the batching preference.
   await move(otherRider, 0);
   const second = await offerOrder(0.001);
   for (const {order, rider} of [first, second]) {
@@ -337,6 +339,7 @@ async function run(action) {
   }
 }
 
+// Each button names its handler in actions through the data-action attribute.
 for (const button of document.querySelectorAll("[data-action]")) {
   button.addEventListener("click", () => run(actions[button.dataset.action]));
 }

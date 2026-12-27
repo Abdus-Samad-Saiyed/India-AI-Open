@@ -1,3 +1,5 @@
+"""Match each public URL to its Django handler."""
+
 from django.urls import path
 
 from api import views

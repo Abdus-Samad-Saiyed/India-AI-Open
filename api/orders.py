@@ -1,3 +1,5 @@
+"""Order state changes called by the HTTP views."""
+
 from decimal import Decimal
 
 from django.db import transaction
@@ -26,6 +28,7 @@ def create_order(*, customer, restaurant, total, idempotency_key, delivery=None)
         raise ValueError("Total must be a decimal from 0 to 10^12 with at most two decimal places.")
 
     lat, lng = delivery if delivery is not None else (None, None)
+    # The database's unique customer and key pair makes concurrent retries safe.
     order, created = Order.objects.get_or_create(
         customer=customer,
         idempotency_key=key,
@@ -62,6 +65,7 @@ def record_payment(*, order_id, event_id, amount):
 
 
 def accept_order(*, order_id, restaurant):
+    """Move a paid PLACED order to ACCEPTED for its restaurant."""
     with transaction.atomic():
         order = Order.objects.select_for_update().get(pk=order_id)
         if order.restaurant_id != restaurant.pk:
@@ -78,6 +82,7 @@ def accept_order(*, order_id, restaurant):
 
 
 def mark_order_ready(*, order_id, restaurant):
+    """Save the READY status and queue its dispatch job in one transaction."""
     with transaction.atomic():
         order = Order.objects.select_for_update().get(pk=order_id)
         if order.restaurant_id != restaurant.pk:
@@ -93,6 +98,7 @@ def mark_order_ready(*, order_id, restaurant):
 
 
 def cancel_order(*, order_id, user):
+    """Check who can cancel, then clear pending work and release any assigned slot."""
     with transaction.atomic():
         order = Order.objects.select_for_update().get(pk=order_id)
         if user.role == User.Role.ADMIN:
@@ -118,6 +124,7 @@ def cancel_order(*, order_id, user):
 
 
 def advance_delivery(*, order_id, user, status):
+    """Let the assigned rider record pickup or delivery."""
     previous = {
         OrderStatus.PICKED_UP: OrderStatus.READY,
         OrderStatus.DELIVERED: OrderStatus.PICKED_UP,

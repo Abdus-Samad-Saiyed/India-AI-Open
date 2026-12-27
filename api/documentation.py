@@ -209,6 +209,7 @@ OPENAPI = {
 
 
 def openapi(request):
+    """GET /docs and /openapi.json serve the same API schema."""
     if request.method != "GET":
         return method_not_allowed("GET")
     return JsonResponse(OPENAPI)

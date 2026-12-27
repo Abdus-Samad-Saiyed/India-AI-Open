@@ -13,6 +13,7 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true", help="Process one batch and exit.")
 
     def handle(self, *args, **options):
+        """Poll the queue from its own process, outside web requests."""
         try:
             while True:
                 close_old_connections()

@@ -16,6 +16,7 @@ TOOL_DESCRIPTIONS = {
 
 
 def choose_tool(question):
+    """Use the configured model or local wording rules to choose a support tool."""
     if settings.OPENAI_API_KEY:
         request = Request(
             "https://api.openai.com/v1/responses",
@@ -59,6 +60,7 @@ def get_order_status(status):
 
 
 def check_order_delay(order, snapshot):
+    """Turn the saved order state into a delay reason and customer message."""
     if order.status == OrderStatus.PLACED:
         if not order.paid_at:
             return "awaiting_payment", "The payment has not been confirmed yet."
@@ -77,6 +79,7 @@ def check_order_delay(order, snapshot):
 
 
 def support_answer(order, question):
+    """Answer from the order already authorized by the support view."""
     tool = choose_tool(question)
     snapshot = tracking_snapshot(order)
     delay_reason, explanation = check_order_delay(order, snapshot)

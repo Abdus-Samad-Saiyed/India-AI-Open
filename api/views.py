@@ -1,4 +1,4 @@
-"""HTTP handlers for the Tomato API."""
+"""Handlers selected by tomato.urls. They check requests and call the order or dispatch code."""
 
 import hmac
 import json
@@ -36,6 +36,7 @@ def error_response(message, *, code="INVALID_REQUEST", status=400, headers=None)
 
 
 def rate_limit(scope, actor_id, limit):
+    """Count valid requests for one actor and endpoint in the current minute."""
     minute, elapsed = divmod(int(time()), 60)
     key = f"tomato:rate:{scope}:{actor_id}:{minute}"
     if cache.add(key, 1, timeout=60):
@@ -62,6 +63,7 @@ def method_not_allowed(method):
 
 
 def api_user(request: HttpRequest, role: str | None = None) -> User | JsonResponse:
+    """Get the active bearer-token account and check its role when required."""
     user = token_user(request)
     if user is None:
         return error_response(
@@ -74,6 +76,7 @@ def api_user(request: HttpRequest, role: str | None = None) -> User | JsonRespon
 
 
 def rider_for_request(request: HttpRequest, rider_id: str) -> Rider | JsonResponse:
+    """Get the rider profile only if it belongs to the signed-in rider."""
     user = api_user(request, User.Role.RIDER)
     if isinstance(user, JsonResponse):
         return user
@@ -87,6 +90,7 @@ def rider_for_request(request: HttpRequest, rider_id: str) -> Rider | JsonRespon
 
 
 def login(request):
+    """POST /api/token checks Django credentials and returns a JWT and actor ID."""
     if request.method != "POST":
         return method_not_allowed("POST")
     body = read_json(request)
@@ -113,6 +117,7 @@ def reject_json_constant(value):
 
 
 def read_json(request: HttpRequest, *, optional: bool = False) -> dict[str, object] | JsonResponse:
+    """Require a JSON object and reject NaN or Infinity before field validation."""
     body = request.body
     if optional and not body:
         return {}
@@ -145,6 +150,7 @@ def read_location(data: object) -> tuple[float, float] | JsonResponse:
 
 
 def order_json(order):
+    """Use the same order response for creation, reads, and state changes."""
     return {
         "id": str(order.pk), "status": order.status, "total": float(order.total),
         "paid": order.paid_at is not None,
@@ -152,6 +158,7 @@ def order_json(order):
 
 
 def visible_order(user, order_id):
+    """Look up an order through the caller's role and relationship to it."""
     queryset = Order.objects.select_related("restaurant")
     if user.role == User.Role.CUSTOMER:
         queryset = queryset.filter(customer=user)
@@ -168,12 +175,14 @@ def visible_order(user, order_id):
 
 
 def health(request):
+    """GET /api/health reports that the web process can respond."""
     if request.method != "GET":
         return method_not_allowed("GET")
     return JsonResponse({"status": "ok"})
 
 
 def workbench(request):
+    """GET / renders the test page. The page's buttons call the JSON API."""
     if request.method != "GET":
         return method_not_allowed("GET")
     return render(request, "workbench.html", {
@@ -183,6 +192,7 @@ def workbench(request):
 
 
 def dispatch_summary(request):
+    """GET /api/admin/dispatch counts waiting orders, expired offers, and offline riders."""
     if request.method != "GET":
         return method_not_allowed("GET")
     user = api_user(request, User.Role.ADMIN)
@@ -202,6 +212,7 @@ def dispatch_summary(request):
 
 
 def create_order(request):
+    """POST /api/orders validates a customer's request and passes its key to orders.create_order."""
     if request.method != "POST":
         return method_not_allowed("POST")
     user = api_user(request, User.Role.CUSTOMER)
@@ -246,6 +257,7 @@ def create_order(request):
 
 
 def get_order(request, order_id):
+    """GET /api/orders/:id returns the order if the caller can see it."""
     if request.method != "GET":
         return method_not_allowed("GET")
     user = api_user(request)
@@ -258,6 +270,7 @@ def get_order(request, order_id):
 
 
 def update_status(request, order_id):
+    """POST /api/orders/:id/status sends the requested change to the matching order function."""
     if request.method != "POST":
         return method_not_allowed("POST")
     user = api_user(request)
@@ -275,6 +288,7 @@ def update_status(request, order_id):
     if order is None:
         return error_response("Order not found.", code="NOT_FOUND", status=404)
     try:
+        # Each order function checks the current state under a database lock.
         if status == OrderStatus.CANCELLED:
             order = orders.cancel_order(order_id=order.pk, user=user)
         elif status in (OrderStatus.ACCEPTED, OrderStatus.READY):
@@ -296,6 +310,7 @@ def update_status(request, order_id):
 
 
 def track_order(request, order_id):
+    """GET /api/orders/:id/track opens an SSE stream for the order's customer."""
     if request.method != "GET":
         return method_not_allowed("GET")
     user = api_user(request, User.Role.CUSTOMER)
@@ -312,6 +327,7 @@ def track_order(request, order_id):
 
 
 def update_location(request, rider_id):
+    """POST /api/riders/:id/location replaces that rider's last position and ping time."""
     if request.method != "POST":
         return method_not_allowed("POST")
     rider = rider_for_request(request, rider_id)
@@ -336,6 +352,7 @@ def update_location(request, rider_id):
 
 
 def list_offers(request, rider_id):
+    """GET /api/riders/:id/offers lists the rider's offers that can still be accepted."""
     if request.method != "GET":
         return method_not_allowed("GET")
     rider = rider_for_request(request, rider_id)
@@ -347,6 +364,7 @@ def list_offers(request, rider_id):
 
 
 def accept_offer(request, rider_id, offer_id):
+    """POST /api/riders/:id/offers/:offerId/accept hands the offer to dispatch for acceptance."""
     if request.method != "POST":
         return method_not_allowed("POST")
     rider = rider_for_request(request, rider_id)
@@ -370,6 +388,7 @@ def accept_offer(request, rider_id, offer_id):
 
 
 def payment_webhook(request):
+    """POST /api/payments/webhook verifies a payment event before recording it."""
     if request.method != "POST":
         return method_not_allowed("POST")
     secret = settings.PAYMENT_WEBHOOK_SECRET
@@ -380,6 +399,7 @@ def payment_webhook(request):
     if not match:
         return error_response("Invalid payment signature.", code="INVALID_SIGNATURE", status=401)
     timestamp, received_signature = match.groups()
+    # The provider signs the original bytes, including the JSON formatting.
     signed_body = timestamp.encode("ascii") + b"." + request.body
     expected_signature = hmac.digest(secret.encode("utf-8"), signed_body, "sha256").hex()
     if not hmac.compare_digest(received_signature.lower(), expected_signature):
@@ -417,6 +437,7 @@ def payment_webhook(request):
 
 
 def ask_support(request):
+    """POST /api/support/ask authorizes the order before passing it to support_answer."""
     if request.method != "POST":
         return method_not_allowed("POST")
     user = api_user(request)
@@ -443,6 +464,7 @@ def ask_support(request):
 
 
 def create_actors(request):
+    """POST /api/eval/actors creates test accounts, profiles, and tokens when enabled."""
     if request.method != "POST":
         return method_not_allowed("POST")
     if not settings.EVAL_ENABLED:
@@ -466,6 +488,7 @@ def create_actors(request):
         return near
     lat, lng = near
     actors: dict[str, list[dict[str, object]]] = {}
+    # Provision users, profiles, and starting rider locations as one batch.
     with transaction.atomic():
         for group, role in zip(roles, (User.Role.RIDER, User.Role.RESTAURANT, User.Role.CUSTOMER)):
             users = [User(role=role) for _ in range(counts[group])]

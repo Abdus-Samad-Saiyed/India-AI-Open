@@ -1,3 +1,5 @@
+"""Worker offer selection and the rider's offer read and accept actions."""
+
 from datetime import timedelta
 from math import asin, cos, radians, sin, sqrt
 
@@ -26,12 +28,14 @@ def distance_km(lat1, lng1, lat2, lng2):
 
 
 def choose_rider(order, now):
+    """Find a fresh rider with room for the order, with optional route batching."""
     latitude, longitude = order.restaurant.lat, order.restaurant.lng
     recent = Offer.objects.filter(order=order, offered_at__gt=now - OFFLINE_AFTER)
     busy = (
         Q(rider__offers__status=Offer.Status.ACCEPTED, rider__offers__released_at__isnull=True)
         | Q(rider__offers__status=Offer.Status.PENDING, rider__offers__expires_at__gt=now)
     )
+    # Narrow by time and latitude in SQL before calculating each candidate's distance.
     nearby = (
         RiderLocation.objects.filter(
             rider__owner__is_active=True, seen_at__gt=now - OFFLINE_AFTER,
@@ -52,6 +56,7 @@ def choose_rider(order, now):
     if not settings.ROUTE_BATCHING_ENABLED or order.delivery_lat is None or order.delivery_lng is None:
         return best[1]
 
+    # A second order can share a pickup if it stays close to the nearest rider's distance.
     pickup_limit = min(RADIUS_KM, best[0] + BATCH_PICKUP_TOLERANCE_KM)
     shared_pickups = Offer.objects.filter(
         ACTIVE_ASSIGNMENT,
@@ -74,6 +79,7 @@ def choose_rider(order, now):
 
 
 def run_dispatch_batch(limit=100):
+    """Find the next due jobs for one worker pass."""
     due_ids = list(
         DispatchJob.objects.filter(run_after__lte=timezone.now())
         .order_by("run_after").values_list("pk", flat=True)[:limit]
@@ -84,6 +90,7 @@ def run_dispatch_batch(limit=100):
 
 
 def dispatch_order(order_id):
+    """Check one due order and create, expire, or reschedule its offer."""
     with transaction.atomic():
         order = Order.objects.select_for_update(
             skip_locked=connection.features.has_select_for_update_skip_locked,
@@ -110,6 +117,7 @@ def dispatch_order(order_id):
         job.run_after = now + RETRY_AFTER
         rider_id = choose_rider(order, now)
         if rider_id is not None:
+            # Another order may have used this rider's slot since candidate selection.
             rider = Rider.objects.select_for_update().get(pk=rider_id)
             now = timezone.now()
             busy = ACTIVE_ASSIGNMENT | Q(status=Offer.Status.PENDING, expires_at__gt=now)
@@ -123,14 +131,17 @@ def dispatch_order(order_id):
 
 
 def pending_offers(rider):
+    """Return offers that are still pending before their deadline."""
     return rider.offers.filter(
         status=Offer.Status.PENDING, expires_at__gt=timezone.now(), order__status=OrderStatus.READY,
     ).order_by("expires_at")
 
 
 def accept_offer(*, rider, offer_id):
+    """Assign the rider and remove the job if the offer is still available."""
     with transaction.atomic():
         offer = Offer.objects.get(pk=offer_id, rider=rider)
+        # Lock in the same order as the worker. The rider lock also covers other orders.
         order = Order.objects.select_for_update().get(pk=offer.order_id)
         rider = Rider.objects.select_for_update().get(pk=rider.pk)
         offer.refresh_from_db()

@@ -10,6 +10,7 @@ from .models import User
 
 
 def issue_token(user: User) -> str:
+    """Sign a token for a login or an evaluator-provisioned account."""
     now = timezone.now()
     return jwt.encode(
         {
@@ -21,6 +22,7 @@ def issue_token(user: User) -> str:
 
 
 def token_user(request: HttpRequest) -> User | None:
+    """Verify the bearer token and look up the account's current role and status."""
     parts = request.headers.get("Authorization", "").split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None

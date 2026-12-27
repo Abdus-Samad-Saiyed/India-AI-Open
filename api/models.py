@@ -48,6 +48,8 @@ class Rider(models.Model):
 
 
 class RiderLocation(models.Model):
+    """One row per rider, updated on each location ping."""
+
     rider = models.OneToOneField(
         Rider, on_delete=models.CASCADE, primary_key=True, related_name="location",
     )
@@ -109,6 +111,8 @@ class Order(models.Model):
 
 
 class PaymentEvent(models.Model):
+    """A verified payment keyed by the provider's event ID for replay checks."""
+
     event_id = models.CharField(max_length=255, unique=True)
     order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name="payment_events")
     amount = models.DecimalField(max_digits=15, decimal_places=2)
@@ -116,6 +120,8 @@ class PaymentEvent(models.Model):
 
 
 class DispatchJob(models.Model):
+    """One dispatch job per order, due when run_after is reached."""
+
     order = models.OneToOneField(
         Order, on_delete=models.CASCADE, primary_key=True, related_name="dispatch_job",
     )
@@ -123,6 +129,8 @@ class DispatchJob(models.Model):
 
 
 class Offer(models.Model):
+    """An offer becomes the assignment when accepted. Releasing it frees a slot."""
+
     class Status(models.TextChoices):
         PENDING = "PENDING"
         ACCEPTED = "ACCEPTED"
